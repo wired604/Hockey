@@ -21,7 +21,7 @@ import os, sys, math, random, json, array
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame
 
-VERSION = '0.2'
+VERSION = '0.3'
 ANDROID = ('ANDROID_ARGUMENT' in os.environ or 'ANDROID_PRIVATE' in os.environ
            or hasattr(sys, 'getandroidapilevel'))
 
@@ -696,6 +696,7 @@ class Player:
         s.spd = spd
         s.stun = s.check_t = s.check_cd = s.nopick = 0.0
         s.poke_t = s.poke_cd = 0.0
+        s.fmode = 0
         s.poke_hit = False
         s.pdx = s.pdy = 0.0
         s.anim = 0.0
@@ -966,10 +967,10 @@ class Match:
         return best
 
     # ---------------------------------------------------------- mouvements
-    def steer(s, p, tx, ty, dt):
+    def steer(s, p, tx, ty, dt, brake=False):
         dvx, dvy = tx - p.vx, ty - p.vy
         d = math.hypot(dvx, dvy)
-        if abs(tx) + abs(ty) < 1e-6: m = 95 * dt
+        if abs(tx) + abs(ty) < 1e-6 and not brake: m = 95 * dt     # stick lâché : on glisse
         else: m = 270 * p.spd * dt
         if d > m:
             dvx, dvy = dvx / d * m, dvy / d * m
@@ -979,9 +980,9 @@ class Match:
     def goto(s, p, x, y, f, dt):
         dx, dy, d = norm(x - p.x, y - p.y)
         sp = s.maxspd(p) * f
-        if d < 22: sp *= d / 22
-        if d < 1.5: sp = 0
-        s.steer(p, dx * sp, dy * sp, dt)
+        if d < 26: sp *= (d - 3) / 23
+        if d < 3: sp = 0
+        s.steer(p, dx * sp, dy * sp, dt, brake=True)
 
     def start_poke(s, p, dx, dy, mag=1.0):
         """Poke check : coup de bâton allongé vers la rondelle."""
@@ -1067,13 +1068,19 @@ class Match:
             p.y += p.vy * dt
             sp = math.hypot(p.vx, p.vy)
             if p.stun <= 0 and p.poke_t <= 0:
-                if sp > 12 and not p.goalie:
+                # regarde où il patine quand il va vite, sinon la rondelle (patin arrière) ; seuil double
+                # pour ne pas alterner d'une image à l'autre (ça faisait tourner les joueurs sur eux-mêmes)
+                if p.goalie: p.fmode = 0
+                elif pk.owner is p or sp > 48: p.fmode = 1
+                elif sp < 30: p.fmode = 0
+                if p.fmode == 1 and sp > 6:
                     a = math.atan2(p.vy, p.vx)
-                    rate = 7.0 if pk.owner is p else 11.0
-                    p.face += clamp(angdiff(p.face, a), -rate * dt, rate * dt)
-                elif p.goalie or sp < 12:
+                    rate = 7.0 if pk.owner is p else 9.0
+                else:
                     a = math.atan2(pk.y - p.y, pk.x - p.x)
-                    p.face += clamp(angdiff(p.face, a), -6 * dt, 6 * dt)
+                    rate = 5.0
+                d_ = angdiff(p.face, a)
+                if abs(d_) > 0.05: p.face += clamp(d_, -rate * dt, rate * dt)
             p.anim += sp * dt * 0.085
             x, y, nx, ny, hitb = rink_clamp(p.x, p.y, p.r)
             if hitb:
@@ -1743,9 +1750,11 @@ class Match:
             w = (p.r * 2.6) * sc
             pygame.draw.ellipse(surf, (150, 168, 190), (x - w / 2, y - w * 0.18, w, w * 0.36))
             for t in (0, 1):
-                if s.ctrl[t] is p and s.state != 'over':
-                    col = (255, 220, 40) if t == 0 or s.humans[0] is None else (60, 230, 255)
-                    pygame.draw.ellipse(surf, col, (x - w / 2 - 2, y - w * 0.22 - 1, w + 4, w * 0.44 + 2), 1)
+                if s.ctrl[t] is p and s.humans[t] is not None and s.state != 'over':
+                    col = s.ctrl_color(t)
+                    rw, rh = w + 8, w * 0.5 + 4
+                    pygame.draw.ellipse(surf, (16, 16, 26), (x - rw / 2 - 1, y - rh / 2 - 1, rw + 2, rh + 2), 4)
+                    pygame.draw.ellipse(surf, col, (x - rw / 2, y - rh / 2, rw, rh), 2)
             items.append((fw, 0, p, pr))
         for e in (0, 1):
             pr = v.proj(CX, goal_y(e) - into(e) * 3)
@@ -1787,13 +1796,17 @@ class Match:
         # repère du joueur contrôlé
         for t in (0, 1):
             if s.ctrl[t] is p and s.humans[t] is not None and s.state != 'over':
-                col = (255, 220, 40) if t == 0 or s.humans[0] is None else (60, 230, 255)
+                col = s.ctrl_color(t)
                 ty = y - img.get_height() - 3
                 pygame.draw.polygon(surf, col, [(x - 3, ty - 4), (x + 3, ty - 4), (x, ty)])
                 if p.charge >= 0:
                     w = 18
                     pygame.draw.rect(surf, (20, 20, 30), (x - w / 2 - 1, ty - 9, w + 2, 4))
                     pygame.draw.rect(surf, mix((80, 220, 80), (240, 60, 40), p.charge), (x - w / 2, ty - 8, w * p.charge, 2))
+
+    def ctrl_color(s, t):
+        """Rouge pour le joueur 1, cyan pour le joueur 2."""
+        return (240, 36, 36) if t == 0 or s.humans[0] is None else (60, 230, 255)
 
     def draw_stick(s, surf, v, p, sc, k=9.0, hz=7.0):
         c, sn = math.cos(p.face), math.sin(p.face)
@@ -1886,7 +1899,7 @@ class Match:
             x, y = m(p.x, p.y)
             pygame.draw.rect(surf, s.kits[p.team]['j'], (x - 1, y - 1, 3, 3))
             if s.ctrl[p.team] is p and s.humans[p.team] is not None:
-                pygame.draw.rect(surf, (255, 220, 40), (x - 2, y - 2, 5, 5), 1)
+                pygame.draw.rect(surf, s.ctrl_color(p.team), (x - 2, y - 2, 5, 5), 1)
         x, y = m(s.puck.x, s.puck.y)
         pygame.draw.rect(surf, (10, 10, 10), (x - 1, y - 1, 2, 2))
 
@@ -1898,6 +1911,7 @@ class App:
         if not headless:
             try: pygame.mixer.pre_init(22050, -16, 1, 512)
             except Exception: pass
+        if ANDROID: os.environ['SDL_ACCELEROMETER_AS_JOYSTICK'] = '0'
         pygame.init()
         s.cfg = load_cfg()
         s.fullscreen = ANDROID
@@ -1924,17 +1938,36 @@ class App:
         s.scene = Title(s)
 
     def make_window(s):
+        """Fenêtre à taille logique (largeur x 224) agrandie par SDL (SCALED) : la souris et le tactile
+        arrivent directement en coordonnées du jeu. La largeur suit le format de l'écran, côté long
+        compris comme la largeur (Android donne parfois la taille en portrait)."""
+        s.scaled = False
         if s.headless:
             s.screen = pygame.display.set_mode(s.size)
-        elif s.fullscreen:
-            s.screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
-        else:
-            s.screen = pygame.display.set_mode(s.size, pygame.RESIZABLE)
+            s.resize()
+            return
+        try:
+            if ANDROID:
+                w, h = pygame.display.set_mode((0, 0), pygame.FULLSCREEN).get_size()
+            else:
+                w, h = pygame.display.get_desktop_sizes()[0]
+            asp = max(w, h) / max(1, min(w, h))
+        except Exception:
+            asp = 16 / 9
+        s.sw = int(clamp(round(SH * asp), 300, 560))
+        try:
+            flags = pygame.SCALED | (pygame.FULLSCREEN if ANDROID else pygame.RESIZABLE)
+            s.screen = pygame.display.set_mode((s.sw, SH), flags)
+            s.surf = s.screen
+            s.scaled = True
+        except Exception:
+            s.screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN) if ANDROID else pygame.display.set_mode(s.size, pygame.RESIZABLE)
+            s.resize()
         pygame.display.set_caption('Lancer Frappé')
         if ANDROID: pygame.mouse.set_visible(False)
-        s.resize()
 
     def resize(s):
+        if getattr(s, 'scaled', False): return
         W, H = s.screen.get_size()
         s.sw = int(clamp(round(SH * W / max(1, H)), 300, 560))
         s.surf = pygame.Surface((s.sw, SH))
@@ -2111,6 +2144,15 @@ class App:
         except Exception:
             pass
 
+    def real_event(s, e):
+        """Filtre : manettes qui ne sont pas de vraies manettes (accéléromètre) et clics souris
+        qu'Android fabrique à partir du tactile (déjà traités comme touchers)."""
+        if e.type in (pygame.JOYAXISMOTION, pygame.JOYHATMOTION, pygame.JOYBUTTONDOWN, pygame.JOYBUTTONUP):
+            return getattr(e, 'instance_id', None) in s.joys
+        if e.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION):
+            return not ANDROID and not getattr(e, 'touch', False)
+        return True
+
     def joy_state(s, j):
         try:
             ax = j.get_axis(0) if j.get_numaxes() > 0 else 0
@@ -2227,7 +2269,8 @@ class App:
     # ---------------------------------------------------------- boucle
     def present(s):
         if s.headless: return
-        pygame.transform.scale(s.surf, s.screen.get_size(), s.screen)
+        if s.surf is not s.screen:
+            pygame.transform.scale(s.surf, s.screen.get_size(), s.screen)
         pygame.display.flip()
 
     def run(s):
@@ -2246,8 +2289,12 @@ class App:
                 if e.type in (pygame.VIDEORESIZE, getattr(pygame, 'WINDOWSIZECHANGED', -1)):
                     s.resize()
                 elif e.type == pygame.KEYDOWN and e.key == pygame.K_F11 and not ANDROID:
-                    s.fullscreen = not s.fullscreen
-                    s.make_window()
+                    if s.scaled:
+                        try: pygame.display.toggle_fullscreen()
+                        except Exception: pass
+                    else:
+                        s.fullscreen = not s.fullscreen
+                        s.make_window()
                 elif e.type == getattr(pygame, 'JOYDEVICEADDED', -1):
                     s.add_joy(pygame.joystick.Joystick(e.device_index))
                 elif e.type == getattr(pygame, 'JOYDEVICEREMOVED', -1):
@@ -2287,6 +2334,7 @@ class Menu:
         it = s.items()
         for e in evs:
             d = None
+            if not app.real_event(e): continue
             if e.type == pygame.KEYDOWN:
                 if e.key in (pygame.K_UP, pygame.K_w): s.sel = (s.sel - 1) % len(it); app.audio.play('blip')
                 elif e.key in (pygame.K_DOWN, pygame.K_s): s.sel = (s.sel + 1) % len(it); app.audio.play('blip')
@@ -2348,7 +2396,7 @@ class Menu:
                 app.text(surf, lab, app.font_m, (app.sw / 2, y), col, center=True, shadow=True)
             else:
                 app.text(surf, lab, app.font_s, (r.x + 6, y - 4), col, shadow=True)
-                app.text(surf, '< %s >' % val if on else val, app.font_s, (r.right - 6, y - 4), col, right=True, shadow=True)
+                app.text(surf, '< %s >' % val if (on or app.touch_on) else val, app.font_s, (r.right - 6, y - 4), col, right=True, shadow=True)
 
     def backdrop(s, surf):
         app = s.app
@@ -2552,6 +2600,7 @@ class MatchScene:
             it = s.pause_items()
             d = None
             for e in evs:
+                if not app.real_event(e): continue
                 if e.type == pygame.KEYDOWN:
                     if e.key in (pygame.K_UP, pygame.K_w): s.psel = (s.psel - 1) % len(it)
                     elif e.key in (pygame.K_DOWN, pygame.K_s): s.psel = (s.psel + 1) % len(it)
@@ -2578,8 +2627,7 @@ class MatchScene:
             return
         if m.state in ('pend', 'over'):
             go = any(p.ea or p.eb or p.est for p in app.pads) or any(
-                e.type in (pygame.KEYDOWN, pygame.JOYBUTTONDOWN, pygame.FINGERDOWN) or
-                (e.type == pygame.MOUSEBUTTONDOWN and not getattr(e, 'touch', False)) for e in evs)
+                e.type in (pygame.KEYDOWN, pygame.JOYBUTTONDOWN, pygame.FINGERDOWN, pygame.MOUSEBUTTONDOWN) and app.real_event(e) for e in evs)
             if m.demo and m.st > 5: go = True
             if go and m.st > 1.2:
                 for p in app.pads: p.consume()
