@@ -46,6 +46,16 @@ jobs:
           # un simple changement de version dans buildozer.spec reprend quand meme le dernier cache
           restore-keys: |
             buildozer-${{ runner.os }}-
+      # Buildozer 1.6 veut toujours les build-tools les plus récents, même une préversion (rc) introuvable.
+      # Au premier build (sans cache), on laisse Buildozer télécharger le SDK, puis on installe des
+      # build-tools stables : la mise à jour ratée vers la rc n'est alors qu'un avertissement.
+      - name: Préparer le SDK Android
+        run: |
+          SDK="$HOME/.buildozer/android/platform/android-sdk"
+          if [ ! -d "$SDK/build-tools" ]; then
+            buildozer android debug || true
+            yes | "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" "build-tools;34.0.0" "platforms;android-34"
+          fi
       - name: Bâtir l'APK
         run: buildozer android debug
       - uses: actions/upload-artifact@v4
