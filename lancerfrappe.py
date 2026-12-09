@@ -1,0 +1,2637 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""LANCER FRAPPÉ — hockey 16-bit à la NHL 94.
+
+La caméra (style « mode 7 » de la Super Nintendo) pivote de 180° selon la moitié de la
+patinoire où se trouve la rondelle : on regarde toujours vers le filet de la zone, donc la
+ligne de tir est toujours devant soi.
+
+Un seul fichier, pygame ou pygame-ce. Tout le pixel art et tous les sons sont générés par le code.
+Contrôles :
+  Clavier  : flèches ou WASD = patiner ; Z / J / C = passe (changer de joueur en défense) ;
+             X / K / Espace = tir (tenir pour un lancer frappé ; mise en échec en défense) ;
+             Entrée / Échap = pause ; F11 = plein écran
+  2 joueurs: J1 = WASD + F (passe) G (tir) ; J2 = flèches + . (passe) / (tir) ; ou deux manettes
+  Manette  : stick gauche / croix = patiner ; A = passe ; X ou B ou gâchette droite = tir ; Start = pause
+  Tactile  : stick flottant à gauche ; boutons PASSE et TIR à droite ; II = pause
+"""
+import os, sys, math, random, json, array
+
+os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
+import pygame
+
+VERSION = '0.1'
+ANDROID = ('ANDROID_ARGUMENT' in os.environ or 'ANDROID_PRIVATE' in os.environ
+           or hasattr(sys, 'getandroidapilevel'))
+
+# ============================================================== PATINOIRE (unités monde : 1 = 0,5 pied)
+RW, RL = 170, 400          # largeur, longueur
+CR = 40                    # rayon des coins
+CX = RW / 2
+GL_TOP, GL_BOT = 22, 378   # lignes de but
+BL_TOP, BL_BOT = 150, 250  # lignes bleues
+NET_HW, NET_D, CROSSBAR = 6, 8, 8
+WALL_H = 10
+PR, GR, PKR = 5.0, 7.0, 1.4   # rayons : patineur, gardien, rondelle
+PX, PY = 70, 96               # marge (gradins) autour de la patinoire dans la texture
+TW, TH = RW + 2 * PX, RL + 2 * PY
+FO_DOTS = [(CX - 44, 62), (CX + 44, 62), (CX - 44, 338), (CX + 44, 338)]
+
+# ============================================================== CAMÉRA « MODE 7 »
+SH = 224                      # hauteur interne de l'image (la largeur suit le format de l'écran)
+HY = -336.0                   # horizon (au-dessus de l'image)
+FS = 597.0                    # échelle latérale
+KK = 167160.0                 # hauteur caméra x focale
+S_MID = 1.6                   # échelle « native » des sprites
+TROW = 140                    # rangée de l'écran où se place la cible de la caméra
+D0 = KK / (TROW - HY)         # distance au sol caméra -> cible
+FPS = 60
+BAND = 2                      # rangées par bande de rendu du sol
+
+ROLES = ['C', 'LW', 'RW', 'LD', 'RD', 'G']
+LANE = {'C': 0, 'LW': -42, 'RW': 42, 'LD': -30, 'RD': 30, 'G': 0}
+MARK = {'C': 'C', 'LW': 'RW', 'RW': 'LW'}
+
+DIFF = dict(speed=(0.9, 1.0, 1.06), aim=(1.6, 1.0, 0.72), aggr=(0.45, 1.0, 1.7), goalie=(0.9, 1.0, 1.04),
+            hgoalie=(1.05, 1.0, 0.97), steal=(0.55, 1.0, 1.45), faceoff=(0.32, 0.5, 0.64))
+
+TEAMS = [
+    dict(city='Brossard', name='Blizzard', ab='BRO', c1=(36, 104, 200), c2=(246, 246, 250), c3=(150, 205, 250), sk=1.04, sh=1.00, gk=1.00),
+    dict(city='Québec', name='Caribous', ab='QUE', c1=(28, 58, 150), c2=(246, 246, 250), c3=(206, 36, 52), sk=1.00, sh=1.04, gk=1.01),
+    dict(city='Montréal', name='Castors', ab='MTL', c1=(176, 22, 42), c2=(246, 246, 250), c3=(24, 42, 120), sk=1.02, sh=1.03, gk=0.99),
+    dict(city='Laval', name='Loups', ab='LAV', c1=(58, 60, 72), c2=(240, 176, 34), c3=(240, 240, 240), sk=1.00, sh=1.00, gk=1.03),
+    dict(city='Sherbrooke', name='Sangliers', ab='SHE', c1=(22, 112, 62), c2=(240, 240, 236), c3=(230, 200, 60), sk=0.98, sh=1.02, gk=1.01),
+    dict(city='Saguenay', name='Bleuets', ab='SAG', c1=(78, 52, 156), c2=(120, 206, 236), c3=(240, 240, 240), sk=1.03, sh=0.99, gk=1.00),
+    dict(city='Fragoria', name='Foreurs', ab='FRA', c1=(206, 120, 22), c2=(34, 34, 38), c3=(240, 220, 120), sk=0.99, sh=1.05, gk=0.98),
+    dict(city='Sanctum Ferox', name='Ratfolk', ab='RAT', c1=(112, 84, 62), c2=(214, 200, 128), c3=(160, 40, 40), sk=1.06, sh=0.97, gk=0.99),
+]
+FIRST = ['Jean', 'Marc', 'Luc', 'Éric', 'Sam', 'Max', 'Phil', 'Guy', 'Yvan', 'Alex', 'Simon', 'Mathis', 'Olivier',
+         'Félix', 'Gabriel', 'Kevin', 'Patrice', 'Stéphane', 'Mario', 'Vincent', 'Hugo', 'Louis', 'Nico', 'Raph', 'Denis', 'Benoît']
+LAST = ['Tremblay', 'Gagnon', 'Roy', 'Côté', 'Bouchard', 'Gauthier', 'Morin', 'Lavoie', 'Fortin', 'Gagné', 'Ouellet',
+        'Pelletier', 'Bélanger', 'Lévesque', 'Bergeron', 'Leblanc', 'Paquette', 'Girard', 'Simard', 'Boucher', 'Caron',
+        'Beaulieu', 'Cloutier', 'Dubé', 'Poirier', 'Fournier', 'Lapointe', 'Leclerc', 'Poulin', 'Thibault', 'St-Pierre', 'Proulx']
+RATS = ['Skritch', 'Gnawz', 'Squeek', 'Vermine', 'Fangz', 'Rongeur', 'Moustache', 'Kratt', 'Grignote', 'Snikk']
+ADS = [('VERT-MIAM', (40, 150, 60), (240, 250, 200)), ('NITRO-COLA', (190, 30, 40), (255, 240, 240)),
+       ('SOUS-MONDE', (40, 40, 48), (230, 170, 60)), ('PS DIGITAL', (30, 70, 150), (240, 240, 255))]
+
+TXT = {
+    'fr': dict(
+        title='LANCER FRAPPÉ', sub='HOCKEY 16-BIT', play1='MATCH CONTRE L\'ORDI', play2='2 JOUEURS', demo='DÉMO ORDI CONTRE ORDI',
+        settings='RÉGLAGES', quit='QUITTER', home='DOMICILE', away='VISITEUR', plen='PÉRIODES', diff='DIFFICULTÉ',
+        start='COMMENCER', back='RETOUR', easy='FACILE', normal='NORMAL', hard='DIFFICILE', lang='LANGUE', music='MUSIQUE',
+        sfx='EFFETS SONORES', cam='CAMÉRA', cam_zone='SUIT LA ZONE', cam_poss='SUIT L\'ATTAQUE', cam_fixed='FIXE',
+        autosw='CHANGEMENT AUTO', radar='RADAR', on='OUI', off='NON', goal='BUT !', save='ARRÊT !', post='POTEAU !',
+        shots='TIRS', hits='MISES EN ÉCHEC', resume='REPRENDRE', quitm='QUITTER LE MATCH', pause='PAUSE',
+        endp='FIN DE LA {} PÉRIODE', endot='FIN DE LA PROLONGATION', press='APPUIE POUR CONTINUER', stars='LES TROIS ÉTOILES',
+        final='FINAL', finalot='FINAL (PROL.)', tie='MATCH NUL', ot='PROL.', minutes='{} MIN', you='TOI', cpu='ORDI',
+        p1='J1', p2='J2', ast='Passes : {}', goalby='{}  ({})', saves='{} arrêts', ctrl='CONTRÔLES',
+        help=['Patiner : flèches / WASD / stick', 'Passe : Z ou J ou A  (en défense : changer de joueur)',
+              'Tir : X ou K ou Espace ou X (manette) — tenir pour frapper', 'En défense, Tir = mise en échec',
+              'Tenir Tir pendant une passe = tir sur réception', 'Pause : Entrée / Échap / Start'],
+        ordinal=lambda n: '1RE' if n == 1 else '%dE' % n, per=lambda n: '%de' % n if n > 1 else '1re'),
+    'en': dict(
+        title='LANCER FRAPPÉ', sub='16-BIT HOCKEY', play1='PLAY VS CPU', play2='2 PLAYERS', demo='CPU VS CPU DEMO',
+        settings='SETTINGS', quit='QUIT', home='HOME', away='AWAY', plen='PERIODS', diff='DIFFICULTY',
+        start='START', back='BACK', easy='EASY', normal='NORMAL', hard='HARD', lang='LANGUAGE', music='MUSIC',
+        sfx='SOUND FX', cam='CAMERA', cam_zone='FOLLOWS ZONE', cam_poss='FOLLOWS ATTACK', cam_fixed='FIXED',
+        autosw='AUTO SWITCH', radar='RADAR', on='ON', off='OFF', goal='GOAL!', save='SAVE!', post='POST!',
+        shots='SHOTS', hits='HITS', resume='RESUME', quitm='QUIT MATCH', pause='PAUSED',
+        endp='END OF {} PERIOD', endot='END OF OVERTIME', press='PRESS TO CONTINUE', stars='THREE STARS',
+        final='FINAL', finalot='FINAL (OT)', tie='TIE GAME', ot='OT', minutes='{} MIN', you='YOU', cpu='CPU',
+        p1='P1', p2='P2', ast='Assists: {}', goalby='{}  ({})', saves='{} saves', ctrl='CONTROLS',
+        help=['Skate: arrows / WASD / stick', 'Pass: Z or J or A  (on defense: switch player)',
+              'Shoot: X or K or Space or X (pad) — hold for a slapshot', 'On defense, Shoot = body check',
+              'Hold Shoot during a pass = one-timer', 'Pause: Enter / Esc / Start'],
+        ordinal=lambda n: {1: '1ST', 2: '2ND', 3: '3RD'}.get(n, '%dTH' % n), per=lambda n: {1: '1st', 2: '2nd', 3: '3rd'}.get(n, '%dth' % n)),
+}
+
+
+# ============================================================== UTILITAIRES
+def clamp(v, a, b): return a if v < a else b if v > b else v
+def lerp(a, b, t): return a + (b - a) * t
+def norm(x, y):
+    d = math.hypot(x, y)
+    return (x / d, y / d, d) if d > 1e-6 else (0.0, 0.0, 0.0)
+def angdiff(a, b): return (b - a + math.pi) % (2 * math.pi) - math.pi
+def shade(c, f): return tuple(clamp(int(v * f), 0, 255) for v in c)
+def mix(c1, c2, t): return tuple(int(lerp(a, b, t)) for a, b in zip(c1, c2))
+def goal_y(end): return GL_TOP if end == 0 else GL_BOT
+def into(end): return 1 if end == 0 else -1     # direction (en y) du filet vers la glace
+
+
+def rink_clamp(x, y, r):
+    """Garde un cercle de rayon r dans la patinoire aux coins arrondis. Retourne x, y, nx, ny, touché (n = vers l'intérieur)."""
+    R = CR - r
+    ccx = CR if x < CR else (RW - CR if x > RW - CR else None)
+    ccy = CR if y < CR else (RL - CR if y > RL - CR else None)
+    if ccx is not None and ccy is not None:
+        dx, dy = x - ccx, y - ccy
+        d = math.hypot(dx, dy)
+        if d > R:
+            nx, ny = -dx / d, -dy / d
+            return ccx - nx * R, ccy - ny * R, nx, ny, True
+        return x, y, 0.0, 0.0, False
+    nx = ny = 0.0
+    hit = False
+    if x < r: x, nx, hit = r, 1.0, True
+    elif x > RW - r: x, nx, hit = RW - r, -1.0, True
+    if y < r: y, ny, hit = r, 1.0, True
+    elif y > RL - r: y, ny, hit = RL - r, -1.0, True
+    return x, y, nx, ny, hit
+
+
+def net_box(e, pad=0.0):
+    gy = goal_y(e)
+    x0, x1 = CX - NET_HW - 1 - pad, CX + NET_HW + 1 + pad
+    if e == 0: return x0, gy - NET_D - pad, x1, gy + pad
+    return x0, gy - pad, x1, gy + NET_D + pad
+
+
+def data_dir():
+    d = os.environ.get('ANDROID_PRIVATE')
+    if d: return d
+    d = os.path.join(os.path.expanduser('~'), '.lancerfrappe')
+    try:
+        os.makedirs(d, exist_ok=True)
+        return d
+    except Exception:
+        return os.path.dirname(os.path.abspath(__file__))
+
+
+CFG_DEFAULT = dict(lang='fr', music=True, sfx=True, cam='zone', autosw=True, radar=True, plen=3, diff=1, home=0, away=1)
+
+
+def load_cfg():
+    c = dict(CFG_DEFAULT)
+    try:
+        with open(os.path.join(data_dir(), 'reglages.json'), encoding='utf-8') as f:
+            c.update(json.load(f))
+    except Exception:
+        pass
+    return c
+
+
+def save_cfg(c):
+    try:
+        with open(os.path.join(data_dir(), 'reglages.json'), 'w', encoding='utf-8') as f:
+            json.dump(c, f)
+    except Exception:
+        pass
+
+
+# ============================================================== SON (tout synthétisé)
+class Audio:
+    SR = 22050
+
+    def __init__(s, cfg):
+        s.cfg = cfg
+        s.ok = False
+        s.snd = {}
+        s.music = {}
+        s.mchan = None
+        s.cur = None
+        try:
+            if not pygame.mixer.get_init():
+                pygame.mixer.init(s.SR, -16, 1, 512)
+            fr, _, s.ch = pygame.mixer.get_init()
+            s.SR = fr
+            pygame.mixer.set_num_channels(16)
+            s.mchan = pygame.mixer.Channel(15)
+            pygame.mixer.set_reserved(1)
+            s.ok = True
+        except Exception:
+            s.ok = False
+
+    def mk(s, buf, vol=1.0):
+        a = array.array('h', (int(clamp(v * vol, -1.0, 1.0) * 30000) for v in buf))
+        if s.ch == 2:
+            b = array.array('h', [0]) * (len(a) * 2)
+            b[0::2] = a
+            b[1::2] = a
+            a = b
+        return pygame.mixer.Sound(buffer=a.tobytes())
+
+    def build(s):
+        if not s.ok: return
+        SR = s.SR
+        rnd = random.Random(7)
+        R = rnd.random
+
+        def env(n, a, d):
+            na = max(1, int(a * SR))
+            return [min(1.0, i / na) * math.exp(-i / (d * SR)) for i in range(n)]
+
+        def noise(dur, d, lp=0.5, a=0.002):
+            n = int(dur * SR)
+            e = env(n, a, d)
+            o = []
+            y = 0.0
+            for i in range(n):
+                y += lp * ((R() * 2 - 1) - y)
+                o.append(y * e[i])
+            return o
+
+        def tone(f, dur, d, wave='sin', a=0.003, vib=0.0, vf=6.0):
+            n = int(dur * SR)
+            e = env(n, a, d)
+            o = []
+            ph = 0.0
+            for i in range(n):
+                ff = f * (1 + vib * math.sin(2 * math.pi * vf * i / SR))
+                ph += ff / SR
+                p = ph % 1.0
+                if wave == 'sin': v = math.sin(2 * math.pi * p)
+                elif wave == 'sq': v = 1.0 if p < 0.5 else -1.0
+                elif wave == 'saw': v = 2 * p - 1
+                else: v = 4 * abs(p - 0.5) - 1
+                o.append(v * e[i])
+            return o
+
+        def add(*bufs):
+            n = max(len(b) for b in bufs)
+            o = [0.0] * n
+            for b in bufs:
+                for i, v in enumerate(b): o[i] += v
+            return o
+
+        s.snd['pass'] = s.mk(add(noise(0.05, 0.012, 0.9), tone(520, 0.06, 0.02)), 0.5)
+        s.snd['wrist'] = s.mk(add(noise(0.08, 0.02, 0.9), tone(300, 0.08, 0.025)), 0.7)
+        s.snd['slap'] = s.mk(add(noise(0.16, 0.035, 0.95), tone(120, 0.16, 0.05, 'tri')), 0.95)
+        s.snd['post'] = s.mk(add(tone(1320, 0.6, 0.18), tone(2650, 0.6, 0.09), noise(0.04, 0.01, 0.9)), 0.55)
+        s.snd['board'] = s.mk(add(tone(80, 0.16, 0.05, 'tri'), noise(0.12, 0.03, 0.3)), 0.7)
+        s.snd['hit'] = s.mk(add(tone(62, 0.25, 0.09, 'tri'), noise(0.22, 0.06, 0.25)), 1.0)
+        s.snd['pad'] = s.mk(add(tone(180, 0.1, 0.03, 'tri'), noise(0.1, 0.025, 0.4)), 0.7)
+        s.snd['catch'] = s.mk(add(noise(0.03, 0.008, 0.8), tone(700, 0.03, 0.01)), 0.3)
+        s.snd['stick'] = s.mk(add(noise(0.05, 0.01, 0.95), tone(900, 0.04, 0.01, 'sq')), 0.35)
+        s.snd['drop'] = s.mk(add(noise(0.03, 0.006, 0.9), tone(1000, 0.03, 0.008)), 0.35)
+        s.snd['blip'] = s.mk(tone(880, 0.06, 0.03, 'sq'), 0.25)
+        s.snd['ok'] = s.mk(add(tone(660, 0.05, 0.04, 'sq'), [0.0] * int(0.05 * SR) + tone(990, 0.08, 0.05, 'sq')), 0.25)
+        s.snd['whistle'] = s.mk(tone(2250, 0.55, 0.4, 'sin', 0.01, 0.025, 28), 0.45)
+        horn = add(tone(155, 2.2, 1.6, 'saw', 0.05, 0.004), tone(196, 2.2, 1.6, 'saw', 0.05, 0.004), tone(233, 2.2, 1.6, 'saw', 0.05, 0.004))
+        s.snd['horn'] = s.mk(horn, 0.35)
+        n = int(3.2 * SR)
+        cr = noise(3.2, 99, 0.12, 0.3)
+        s.snd['crowd'] = s.mk([v * min(1, i / (0.4 * SR)) * min(1, (n - i) / (1.6 * SR)) * 2.2 for i, v in enumerate(cr)], 0.8)
+        # « Charge ! » à l'orgue (sonnerie traditionnelle des arénas)
+        s.snd['charge'] = s.mk(s.organ([(0, .16, 67), (.16, .16, 72), (.32, .16, 76), (.48, .3, 79), (.82, .14, 76), (.96, .6, 79)]), 0.45)
+        s.snd['organ'] = s.mk(s.organ([(0, .2, 62), (.2, .2, 64), (.4, .2, 66), (.6, .2, 67), (.8, .2, 69), (1.0, .2, 71), (1.2, .5, 73), (1.7, .5, 74)]), 0.4)
+
+    def organ(s, notes):
+        SR = s.SR
+        tot = int((max(a + b for a, b, _ in notes) + 0.15) * SR)
+        o = [0.0] * tot
+        for st, du, m in notes:
+            f = 440 * 2 ** ((m - 69) / 12)
+            i0 = int(st * SR)
+            n = int(du * SR)
+            for i in range(n + int(0.08 * SR)):
+                if i0 + i >= tot: break
+                t = i / SR
+                e = min(1, i / 200) * (1 if i < n else max(0, 1 - (i - n) / (0.08 * SR)))
+                trem = 1 + 0.12 * math.sin(2 * math.pi * 6.2 * t)
+                v = math.sin(2 * math.pi * f * t) + 0.5 * math.sin(4 * math.pi * f * t) + 0.25 * math.sin(6 * math.pi * f * t) + 0.12 * math.sin(8 * math.pi * f * t)
+                o[i0 + i] += v * e * trem * 0.45
+        return o
+
+    def build_music(s):
+        """Thème du menu : chiptune d'aréna, 8 mesures en boucle."""
+        if not s.ok: return
+        SR = s.SR
+        bpm = 132
+        beat = 60 / bpm
+        tot = int(32 * beat * SR)
+        o = [0.0] * tot
+        lead = [69, 0, 72, 0, 76, 0, 81, 0, 79, 0, 76, 0, 72, 0, 74, 0, 77, 0, 76, 0, 74, 0, 72, 0, 71, 0, 67, 0, 71, 0, 76, 0,
+                69, 72, 76, 81, 79, 76, 72, 74, 77, 76, 74, 72, 74, 76, 77, 79, 81, 0, 79, 0, 77, 0, 76, 0, 74, 72, 71, 72, 69, 0, 0, 0]
+        bass = [45, 45, 57, 45, 43, 43, 55, 43, 41, 41, 53, 41, 40, 40, 52, 40] * 2
+        rnd = random.Random(3)
+
+        def voice(seq, step, wave, vol, dec):
+            for k, m in enumerate(seq):
+                if not m: continue
+                f = 440 * 2 ** ((m - 69) / 12)
+                i0 = int(k * step * SR)
+                n = int(step * SR)
+                ph = 0.0
+                for i in range(n):
+                    if i0 + i >= tot: break
+                    ph += f / SR
+                    p = ph % 1.0
+                    if wave == 'sq': v = 1.0 if p < 0.25 else -1.0
+                    else: v = 4 * abs(p - 0.5) - 1
+                    o[i0 + i] += v * vol * math.exp(-i / (dec * SR))
+
+        voice(lead, beat / 2, 'sq', 0.16, 0.25)
+        voice(bass, beat, 'tri', 0.35, 0.4)
+        for k in range(64):   # batterie
+            i0 = int(k * beat / 2 * SR)
+            if k % 4 == 0:
+                for i in range(int(0.12 * SR)):
+                    if i0 + i < tot: o[i0 + i] += math.sin(2 * math.pi * (110 - i / 60) * i / SR) * 0.5 * math.exp(-i / (0.04 * SR))
+            if k % 4 == 2:
+                for i in range(int(0.12 * SR)):
+                    if i0 + i < tot: o[i0 + i] += (rnd.random() * 2 - 1) * 0.3 * math.exp(-i / (0.03 * SR))
+            for i in range(int(0.03 * SR)):
+                if i0 + i < tot: o[i0 + i] += (rnd.random() * 2 - 1) * 0.06 * math.exp(-i / (0.006 * SR))
+        s.music['menu'] = s.mk(o, 0.8)
+
+    def play(s, k, vol=1.0):
+        if s.ok and s.cfg['sfx'] and k in s.snd:
+            ch = s.snd[k].play()
+            if ch: ch.set_volume(vol)
+
+    def play_music(s, k):
+        if not s.ok: return
+        if not s.cfg['music'] or k is None:
+            s.mchan.stop()
+            s.cur = None
+            return
+        if s.cur == k: return
+        s.cur = k
+        if k in s.music:
+            s.mchan.play(s.music[k], loops=-1, fade_ms=400)
+            s.mchan.set_volume(0.55)
+
+
+# ============================================================== PIXEL ART
+DIGITS = {'0': ['111', '101', '101', '101', '111'], '1': ['010', '110', '010', '010', '111'], '2': ['111', '001', '111', '100', '111'],
+          '3': ['111', '001', '011', '001', '111'], '4': ['101', '101', '111', '001', '001'], '5': ['111', '100', '111', '001', '111'],
+          '6': ['111', '100', '111', '101', '111'], '7': ['111', '001', '010', '010', '010'], '8': ['111', '101', '111', '101', '111'],
+          '9': ['111', '101', '111', '001', '111']}
+SKIN = (236, 188, 150)
+CAGE = (140, 140, 152)
+BOOT = (30, 30, 36)
+BLADE = (214, 220, 230)
+OUTLINE = (16, 16, 26)
+
+
+def make_kit(T, away):
+    j, s2 = (T['c2'], T['c1']) if away else (T['c1'], T['c2'])
+    lum = sum(j) / 3
+    pants = shade(T['c1'], 0.45) if not away else shade(T['c1'], 0.5)
+    return dict(j=j, j2=shade(j, 0.72), st=s2, h=T['c1'] if away else j, h2=shade(T['c1'] if away else j, 0.7),
+                p=pants, g=shade(T['c1'], 0.6), num=s2 if abs(sum(s2) / 3 - lum) > 60 else (20, 20, 20) if lum > 140 else (245, 245, 245),
+                accent=T['c3'])
+
+
+def outline(surf):
+    w, h = surf.get_size()
+    o = pygame.Surface((w + 2, h + 2), pygame.SRCALPHA)
+    m = pygame.mask.from_surface(surf)
+    sil = m.to_surface(setcolor=OUTLINE + (255,), unsetcolor=(0, 0, 0, 0))
+    for dx, dy in ((0, 1), (2, 1), (1, 0), (1, 2)):
+        o.blit(sil, (dx, dy))
+    o.blit(surf, (1, 1))
+    return o
+
+
+def draw_digits(S, txt, x, y, c):
+    for k, ch in enumerate(txt):
+        rows = DIGITS.get(ch)
+        if not rows: continue
+        for j, row in enumerate(rows):
+            for i, b in enumerate(row):
+                if b == '1': S.set_at((x + k * 4 + i, y + j), c)
+
+
+def skater_sprite(kit, d, frame, num=None):
+    """d : 0 dos, 1 dos-diagonale droite, 2 profil droit, 3 face-diagonale droite, 4 face. frame : 0 repos, 1-2 enjambées."""
+    S = pygame.Surface((15, 26), pygame.SRCALPHA)
+    R = lambda x, y, w, h, c: pygame.draw.rect(S, c, (x, y, w, h))
+    j, j2, st, hc, h2, p, g = kit['j'], kit['j2'], kit['st'], kit['h'], kit['h2'], kit['p'], kit['g']
+    sock2 = st
+    if d == 2:   # profil
+        if frame == 0: legs = [(5, 19, 0), (7, 19, 1)]
+        elif frame == 1: legs = [(8, 19, 0), (3, 19, 1)]
+        else: legs = [(3, 19, 0), (8, 18, 1)]
+        for lx, ly, back in legs:
+            c = j2 if back else j
+            R(lx, ly, 3, 23 - ly, c)
+            R(lx, ly + 2, 3, 1, sock2)
+            R(lx, 23, 4, 2, BOOT)
+            R(lx - 1, 25, 6, 1, BLADE)
+        R(4, 15, 6, 4, p)
+        R(4, 6, 7, 9, j)
+        R(4, 6, 2, 9, j2)
+        R(4, 12, 7, 1, st)
+        R(7, 8, 3, 4, j)               # bras avant
+        R(9, 12, 3, 2, g)              # gant
+        R(5, 0, 5, 1, hc)
+        R(4, 1, 6, 4, hc)
+        R(5, 5, 4, 1, hc)
+        R(4, 1, 2, 4, h2)
+        R(8, 2, 3, 3, SKIN)
+        R(8, 1, 3, 1, hc)
+        S.set_at((9, 3), (30, 30, 30))
+        R(10, 2, 1, 3, CAGE)
+    else:
+        back = d in (0, 1)
+        sh = 1 if d in (1, 3) else 0
+        # jambes
+        if frame == 0: lx, rx, ly, ry = 4, 8, 19, 19
+        elif frame == 1: lx, rx, ly, ry = 3, 8, 19, 18
+        else: lx, rx, ly, ry = 4, 9, 18, 19
+        for x, y in ((lx, ly), (rx, ry)):
+            R(x, y, 3, 23 - y, j)
+            R(x, y + 2, 3, 1, sock2)
+            R(x, 23, 3, 2, BOOT)
+            R(x - (1 if x < 7 else 0), 25, 4, 1, BLADE)
+        R(4, 15, 7, 4, p)
+        R(4, 15, 7, 1, shade(p, 0.7))
+        # torse et bras
+        R(3, 6, 9, 9, j)
+        R(2, 7, 11, 3, j)
+        R(1, 8, 2, 6, j)
+        R(12, 8, 2, 6, j)
+        R(10, 6, 2, 9, j2)
+        R(12, 8, 2, 6, j2)
+        R(1, 11, 2, 1, st)
+        R(12, 11, 2, 1, st)
+        R(3, 13, 9, 1, st)
+        R(1, 14, 2, 2, g)
+        R(12, 14, 2, 2, g)
+        # tête
+        R(5 + sh, 0, 5, 1, hc)
+        R(4 + sh, 1, 7, 4, hc)
+        R(5 + sh, 5, 5, 1, hc)
+        R(9 + sh, 1, 2, 4, h2)
+        if back:
+            if num is not None:
+                txt = str(num)
+                draw_digits(S, txt, 7 - (len(txt) * 4 - 1) // 2 + sh, 7, kit['num'])
+            if sh: R(10 + sh, 2, 1, 2, SKIN)
+        else:
+            R(5 + sh, 2, 5, 3, SKIN)
+            S.set_at((6 + sh, 3), (30, 30, 30))
+            S.set_at((8 + sh, 3), (30, 30, 30))
+            R(5 + sh, 4, 5, 1, CAGE)
+            R(6 + sh, 8, 3, 3, st)
+            S.set_at((7 + sh, 9), kit['accent'])
+    return outline(S)
+
+
+def goalie_sprite(kit, d, frame):
+    S = pygame.Surface((19, 26), pygame.SRCALPHA)
+    R = lambda x, y, w, h, c: pygame.draw.rect(S, c, (x, y, w, h))
+    j, j2, st = kit['j'], kit['j2'], kit['st']
+    PAD = (240, 240, 244)
+    PAD2 = (200, 200, 210)
+    sp = 1 if frame == 1 else 0
+    # jambières
+    R(2 - sp, 14, 6, 11, PAD)
+    R(11 + sp, 14, 6, 11, PAD)
+    R(2 - sp, 17, 6, 1, j)
+    R(11 + sp, 17, 6, 1, j)
+    R(2 - sp, 21, 6, 1, j)
+    R(11 + sp, 21, 6, 1, j)
+    R(6 - sp, 14, 2, 11, PAD2)
+    R(15 + sp, 14, 2, 11, PAD2)
+    R(2 - sp, 25, 6, 1, BOOT)
+    R(11 + sp, 25, 6, 1, BOOT)
+    # culottes, chandail
+    R(4, 12, 11, 3, kit['p'])
+    R(3, 5, 13, 8, j)
+    R(13, 5, 3, 8, j2)
+    R(1, 6, 3, 6, j)
+    R(15, 6, 3, 6, j2)
+    R(3, 10, 13, 1, st)
+    if d == 2:
+        R(13, 7, 6, 5, PAD)        # bouclier
+        R(14, 8, 4, 3, j)
+        R(4, 0, 7, 6, (236, 236, 236))
+        R(9, 1, 3, 4, (60, 60, 70))
+        R(9, 2, 3, 1, CAGE)
+    else:
+        R(0, 4, 5, 6, (230, 200, 60) if d >= 3 else PAD)     # mitaine
+        R(1, 5, 3, 4, shade(st, 0.9))
+        R(14, 6, 5, 6, PAD)                                     # bouclier
+        R(15, 7, 3, 4, j)
+        R(6, 0, 7, 6, (236, 236, 236))
+        R(6, 0, 7, 1, kit['h'])
+        if d >= 3:
+            R(7, 2, 5, 3, (60, 60, 70))
+            R(7, 3, 5, 1, CAGE)
+            R(9, 2, 1, 3, CAGE)
+        else:
+            R(8, 1, 3, 4, kit['h'])
+    return outline(S)
+
+
+def build_rink(logo_team=None, ad_font=None):
+    rnd = random.Random(42)
+    tex = pygame.Surface((TW, TH))
+    tex.fill((26, 28, 40))
+    # gradins : têtes de la foule
+    crowd = [(200, 60, 60), (60, 80, 200), (230, 230, 230), (230, 200, 60), (60, 160, 80), (40, 40, 50), (180, 120, 80), (240, 170, 150)]
+    for y in range(0, TH, 4):
+        for x in range(0, TW, 3):
+            if PX - 16 < x < PX + RW + 14 and PY - 16 < y < PY + RL + 14: continue
+            if rnd.random() < 0.72:
+                c = rnd.choice(crowd)
+                pygame.draw.rect(tex, shade(c, 0.6), (x, y + 1, 2, 2))
+                tex.set_at((x, y), c)
+    for y in range(0, TH, 8):
+        pygame.draw.line(tex, (18, 18, 28), (0, y + 3), (TW, y + 3))
+    # couloir autour de la bande + bancs
+    pygame.draw.rect(tex, (48, 44, 52), (PX - 14, PY - 14, RW + 28, RL + 28), border_radius=CR + 12)
+    for (y0, c) in ((PY + 140, (70, 70, 90)), (PY + 212, (70, 70, 90))):
+        pygame.draw.rect(tex, c, (PX + RW + 2, y0, 10, 48))
+        pygame.draw.rect(tex, (110, 80, 50), (PX + RW + 5, y0 + 2, 5, 44))
+    # glace
+    ice = pygame.Surface((RW, RL), pygame.SRCALPHA)
+    ice.fill((226, 238, 248, 255))
+    for _ in range(1400):
+        x, y = rnd.randrange(RW), rnd.randrange(RL)
+        ice.set_at((x, y), (236, 244, 252) if rnd.random() < 0.6 else (212, 226, 240))
+    for _ in range(60):
+        x, y = rnd.randrange(RW), rnd.randrange(RL)
+        a = rnd.uniform(0, math.pi)
+        L = rnd.uniform(4, 14)
+        pygame.draw.line(ice, (214, 228, 242), (x, y), (x + math.cos(a) * L, y + math.sin(a) * L))
+    RED, BLUE = (206, 40, 48), (40, 80, 200)
+    # logo au centre
+    if logo_team is not None and ad_font is not None:
+        T = TEAMS[logo_team]
+        lg = ad_font.render(T['ab'], False, mix(T['c1'], (226, 238, 248), 0.45))
+        lg = pygame.transform.scale(lg, (lg.get_width() * 2, lg.get_height() * 2))
+        ice.blit(lg, (CX - lg.get_width() / 2, RL / 2 - lg.get_height() / 2))
+    # zones de but : enclave et trapèze
+    for e in (0, 1):
+        gy = goal_y(e)
+        ii = into(e)
+        pts = [(CX + math.cos(a) * 12, gy + ii * math.sin(a) * 12) for a in [k * math.pi / 16 for k in range(17)]]
+        pygame.draw.polygon(ice, (150, 196, 240), pts)
+        pygame.draw.lines(ice, RED, False, pts)
+        yb = 0 if e == 0 else RL - 1
+        pygame.draw.line(ice, RED, (CX - 11, gy), (CX - 15, yb))
+        pygame.draw.line(ice, RED, (CX + 11, gy), (CX + 15, yb))
+        pygame.draw.line(ice, RED, (0, gy), (RW, gy))
+    # lignes bleues et ligne rouge
+    for by in (BL_TOP, BL_BOT):
+        pygame.draw.rect(ice, BLUE, (0, by - 1, RW, 3))
+    pygame.draw.rect(ice, RED, (0, RL // 2 - 1, RW, 3))
+    for x in range(2, RW, 8):
+        pygame.draw.rect(ice, (240, 240, 240), (x, RL // 2, 3, 1))
+    # cercles de mise au jeu
+    pygame.draw.circle(ice, BLUE, (int(CX), RL // 2), 30, 1)
+    pygame.draw.circle(ice, BLUE, (int(CX), RL // 2), 2)
+    for (x, y) in FO_DOTS:
+        pygame.draw.circle(ice, RED, (int(x), int(y)), 30, 1)
+        pygame.draw.circle(ice, RED, (int(x), int(y)), 3)
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                pygame.draw.line(ice, RED, (x + sx * 29, y + sy * 3), (x + sx * 33, y + sy * 3))
+                pygame.draw.line(ice, RED, (x + sx * 4, y + sy * 6), (x + sx * 4, y + sy * 10))
+    for (x, y) in ((CX - 44, 162), (CX + 44, 162), (CX - 44, 238), (CX + 44, 238)):
+        pygame.draw.circle(ice, RED, (int(x), int(y)), 3)
+    # découpe aux coins arrondis
+    m = pygame.Surface((RW, RL), pygame.SRCALPHA)
+    pygame.draw.rect(m, (255, 255, 255, 255), (0, 0, RW, RL), border_radius=CR)
+    ice.blit(m, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+    tex.blit(ice, (PX, PY))
+    tex.set_at((0, 0), (26, 28, 40))     # couleur de remplissage quand la texture pivote
+    return tex
+
+
+def build_perimeter(step=5.0):
+    pts = []
+
+    def line(x0, y0, x1, y1, nx, ny, kind):
+        n = max(1, int(math.hypot(x1 - x0, y1 - y0) / step))
+        for i in range(n):
+            t = i / n
+            pts.append((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, nx, ny, kind))
+
+    def arc(cx, cy, a0, a1):
+        n = max(2, int(CR * abs(a1 - a0) / step))
+        for i in range(n):
+            a = a0 + (a1 - a0) * i / n
+            pts.append((cx + math.cos(a) * CR, cy + math.sin(a) * CR, math.cos(a), math.sin(a), 'c'))
+
+    line(CR, 0, RW - CR, 0, 0, -1, 'end')
+    arc(RW - CR, CR, -math.pi / 2, 0)
+    line(RW, CR, RW, RL - CR, 1, 0, 'side')
+    arc(RW - CR, RL - CR, 0, math.pi / 2)
+    line(RW - CR, RL, CR, RL, 0, 1, 'end')
+    arc(CR, RL - CR, math.pi / 2, math.pi)
+    line(0, RL - CR, 0, CR, -1, 0, 'side')
+    arc(CR, CR, math.pi, 1.5 * math.pi)
+    segs = []
+    for i in range(len(pts)):
+        a, b = pts[i], pts[(i + 1) % len(pts)]
+        nx, ny, _ = norm(a[2] + b[2], a[3] + b[3])
+        segs.append((a[0], a[1], b[0], b[1], nx, ny))
+    return segs
+
+
+# ============================================================== VUE (projection)
+class View:
+    def __init__(s, yaw, tx, ty, sw):
+        s.yaw = yaw
+        s.fx, s.fy = math.sin(yaw), -math.cos(yaw)
+        s.rx, s.ry = math.cos(yaw), math.sin(yaw)
+        s.px, s.py = tx - s.fx * D0, ty - s.fy * D0
+        s.sw = sw
+        s.cx = sw / 2
+
+    def proj(s, x, y):
+        dx, dy = x - s.px, y - s.py
+        fw = dx * s.fx + dy * s.fy
+        if fw < 60: return None
+        sc = FS / fw
+        return s.cx + (dx * s.rx + dy * s.ry) * sc, HY + KK / fw, sc, fw
+
+    def screen_dir(s, ang):
+        """Index 0..7 (0 = vers le haut de l'écran) d'une direction monde."""
+        vx, vy = math.cos(ang), math.sin(ang)
+        sx = vx * s.rx + vy * s.ry
+        sy = -(vx * s.fx + vy * s.fy)
+        return int(round(math.atan2(sx, -sy) / (math.pi / 4))) % 8, sx, sy
+
+
+def make_bands():
+    out = []
+    for a in range(0, SH, BAND):
+        n = min(BAND, SH - a)
+        fwt = KK / (a - HY)
+        fwb = KK / (a + n - HY)
+        sc = FS / (KK / (a + n / 2 - HY))
+        out.append((a, n, fwt, fwb, sc))
+    return out
+
+
+BANDS = make_bands()
+
+
+# ============================================================== MANETTES
+class Pad:
+    def __init__(s):
+        s.x = s.y = 0.0
+        s.a = s.b = s.st = False
+        s.ea = s.eb = s.ebu = s.est = False   # fronts mémorisés jusqu'à consommation
+
+    def set(s, x, y, a, b, st):
+        if a and not s.a: s.ea = True
+        if b and not s.b: s.eb = True
+        if s.b and not b: s.ebu = True
+        if st and not s.st: s.est = True
+        s.x, s.y, s.a, s.b, s.st = x, y, a, b, st
+
+    def consume(s):
+        s.ea = s.eb = s.ebu = s.est = False
+
+
+# ============================================================== JOUEURS / RONDELLE
+class Player:
+    def __init__(s, team, idx, role, num, name, spd):
+        s.team, s.idx, s.role, s.num, s.name = team, idx, role, num, name
+        s.goalie = role == 'G'
+        s.r = GR if s.goalie else PR
+        s.x = s.y = 0.0
+        s.vx = s.vy = 0.0
+        s.face = 0.0
+        s.spd = spd
+        s.stun = s.check_t = s.check_cd = s.nopick = 0.0
+        s.anim = 0.0
+        s.charge = -1.0
+        s.recv_t = 9.0
+        s.g = s.a = s.hits = s.saves = s.shots = 0
+
+
+class Puck:
+    def __init__(s):
+        s.x, s.y, s.z = CX, RL / 2, 0.0
+        s.vx = s.vy = s.vz = 0.0
+        s.owner = s.last = s.pass_to = None
+        s.shot = None
+        s.in_net = None
+        s.rolled = set()
+        s.chain = []
+
+
+# ============================================================== MATCH
+class Match:
+    def __init__(s, app, home, away, humans, plen, diff, demo=False):
+        s.app = app
+        s.cfg = app.cfg
+        s.ti = [home, away]
+        s.humans = humans          # [index de manette ou None] par équipe
+        s.diff = diff
+        s.demo = demo
+        s.kits = [make_kit(TEAMS[home], False), make_kit(TEAMS[away], True)]
+        s.pl = []
+        s.team = [[], []]
+        for t in (0, 1):
+            T = TEAMS[s.ti[t]]
+            rng = random.Random(s.ti[t] * 977 + 13)
+            nums = rng.sample(range(2, 98), 5) + [rng.choice([1, 30, 31, 35, 33])]
+            for i, role in enumerate(ROLES):
+                if T['name'] == 'Ratfolk': name = rng.choice(RATS)
+                else: name = rng.choice(FIRST)[0] + '. ' + rng.choice(LAST)
+                p = Player(t, i, role, nums[i], name, T['sk'] * rng.uniform(0.96, 1.04))
+                s.pl.append(p)
+                s.team[t].append(p)
+        s.goalies = [s.team[0][5], s.team[1][5]]
+        s.skaters = [p for p in s.pl if not p.goalie]
+        s.puck = Puck()
+        s.period = 1
+        s.plen = plen * 60
+        s.clock = s.plen
+        s.score = [0, 0]
+        s.sog = [0, 0]
+        s.hitc = [0, 0]
+        s.attack_end = [0, 1]      # équipe 0 attaque le filet du haut en 1re période
+        s.ctrl = [None, None]
+        s.chaser = [None, None]
+        s.latch = [None, None]
+        s.state = 'faceoff'
+        s.st = 0.0
+        s.time = 0.0
+        s.msg = None
+        s.msg_t = 0.0
+        s.sub = None
+        s.shake = 0.0
+        s.last_save = -9.0
+        s.fo_spot = (CX, RL / 2)
+        s.fo_press = [False, False]
+        s.goal_info = None
+        s.cam_tgt = 0.0
+        s.cam_yaw = 0.0
+        s.cam_x, s.cam_y = CX, RL / 2
+        s.result = None
+        s.faceoff(CX, RL / 2)
+
+    # ---------------------------------------------------------- aides géométriques
+    def own_end(s, t): return 1 - s.attack_end[t]
+    def u(s, t, y):
+        o = s.own_end(t)
+        return (y - goal_y(o)) * into(o)
+    def wy(s, t, u):
+        o = s.own_end(t)
+        return goal_y(o) + u * into(o)
+    def wx(s, t, lane):
+        return CX + lane * (1 if s.own_end(t) == 1 else -1)
+    def is_cpu(s, t): return s.humans[t] is None
+    def dfac(s, t, key):
+        if s.is_cpu(t) and not s.is_cpu(1 - t): return DIFF[key][s.diff]
+        if key == 'goalie' and not s.is_cpu(t) and s.is_cpu(1 - t): return DIFF['hgoalie'][s.diff]
+        return DIFF[key][1]
+    def pad_of(s, t):
+        k = s.humans[t]
+        return None if k is None else s.app.pads[k]
+    def maxspd(s, p):
+        if p.goalie: return 62 * TEAMS[s.ti[p.team]]['gk']
+        v = 86 * p.spd * s.dfac(p.team, 'speed')
+        if s.puck.owner is p: v *= 0.92
+        if p.charge >= 0: v *= 0.62
+        return v
+
+    # ---------------------------------------------------------- mises au jeu
+    def faceoff(s, dx, dy):
+        pk = s.puck
+        pk.x, pk.y, pk.z = dx, dy, 0.0
+        pk.vx = pk.vy = pk.vz = 0.0
+        pk.owner = pk.pass_to = pk.shot = pk.in_net = None
+        pk.rolled = set()
+        pk.chain = []
+        for t in (0, 1):
+            own = s.own_end(t)
+            sg = -into(own)          # du point vers le filet de l'équipe
+            lat = 1 if own == 1 else -1
+            for p in s.team[t]:
+                p.vx = p.vy = 0.0
+                p.stun = p.check_t = 0.0
+                p.charge = -1.0
+                p.nopick = 0.0
+                if p.goalie:
+                    p.x, p.y = CX, goal_y(own) + into(own) * 5
+                else:
+                    off = {'C': (0, 9), 'LW': (-28, 16), 'RW': (28, 16), 'LD': (-22, 44), 'RD': (22, 44)}[p.role]
+                    x = dx + off[0] * lat
+                    y = dy - sg * 0 + sg * off[1]
+                    if p.role != 'C': x = clamp(x, 12, RW - 12)
+                    x, y, _, _, _ = rink_clamp(x, y, 7)
+                    p.x, p.y = x, y
+                p.face = math.atan2(-sg, 0) if not p.goalie else math.atan2(into(own), 0)
+            if s.humans[t] is not None: s.ctrl[t] = s.team[t][0]
+        s.state = 'faceoff'
+        s.st = 0.0
+        s.fo_press = [False, False]
+        s.dropped = False
+
+    def upd_faceoff(s, dt):
+        pk = s.puck
+        for p in s.pl:
+            p.vx = p.vy = 0.0
+        if s.st >= 0.9 and not s.dropped:
+            s.dropped = True
+            pk.z = 9.0
+            pk.vz = 0.0
+            s.app.audio.play('drop')
+        if s.dropped:
+            pk.vz -= 220 * dt
+            pk.z = max(0.0, pk.z + pk.vz * dt)
+            for t in (0, 1):
+                pd = s.pad_of(t)
+                if pd and (pd.ea or pd.eb): s.fo_press[t] = True
+        if s.st >= 1.25:
+            p0 = s.dfac(0, 'faceoff') if s.is_cpu(0) else 1 - s.dfac(1, 'faceoff') if s.is_cpu(1) else 0.5
+            if s.fo_press[0] and not s.fo_press[1]: p0 += 0.28
+            if s.fo_press[1] and not s.fo_press[0]: p0 -= 0.28
+            w = 0 if random.random() < p0 else 1
+            c = s.team[w][0]
+            sg = -into(s.own_end(w))
+            dx, dy, _ = norm(random.uniform(-0.6, 0.6), sg)
+            pk.vx, pk.vy, pk.z = dx * 95, dy * 95, 0.0
+            pk.last = c
+            pk.chain = [c]
+            for t in (0, 1): s.team[t][0].nopick = 0.3
+            s.state = 'play'
+            s.st = 0.0
+            s.app.audio.play('stick')
+
+    # ---------------------------------------------------------- boucle
+    def step(s, dt):
+        s.time += dt
+        s.msg_t = max(0.0, s.msg_t - dt)
+        s.shake = max(0.0, s.shake - dt * 14)
+        s.st += dt
+        st = s.state
+        if st == 'faceoff': s.upd_faceoff(dt)
+        elif st == 'play': s.upd_play(dt)
+        else:
+            s.upd_dead(dt)
+            if st == 'goal' and s.st > 3.4: s.after_goal()
+            elif st == 'stop' and s.st > 1.5: s.faceoff(*s.fo_spot)
+        s.update_cam(dt)
+        for t in (0, 1):
+            pd = s.pad_of(t)
+            if pd: pd.consume()
+
+    def upd_play(s, dt):
+        s.clock -= dt
+        if s.clock <= 0:
+            s.clock = 0.0
+            s.end_period()
+            return
+        for p in s.pl:
+            p.nopick -= dt
+            p.check_cd -= dt
+            p.recv_t += dt
+            if p.stun > 0: p.stun -= dt
+        s.assign_chasers()
+        for t in (0, 1):
+            if s.humans[t] is not None: s.human(t, dt)
+        for p in s.pl:
+            if p.goalie: s.ai_goalie(p, dt)
+            elif p is not s.ctrl[p.team]: s.ai_skater(p, dt)
+        s.physics(dt, True)
+
+    def upd_dead(s, dt):
+        g = s.goal_info
+        for p in s.pl:
+            if p.stun > 0: p.stun -= dt
+            if s.state == 'goal' and g and g[1] is not None and p.team == g[0] and not p.goalie and p is not g[1]:
+                s.goto(p, g[1].x, g[1].y, 0.7, dt)
+            else:
+                s.steer(p, 0, 0, dt)
+        s.physics(dt, False)
+
+    # ---------------------------------------------------------- contrôle humain
+    def input_world(s, t, pd):
+        ix, iy = pd.x, pd.y
+        mag = min(1.0, math.hypot(ix, iy))
+        if mag < 0.25:
+            s.latch[t] = None
+            return 0.0, 0.0, 0.0
+        L = s.latch[t]
+        if L is None:
+            L = s.latch[t] = [s.cam_tgt, None]
+        elif L[0] != s.cam_tgt:
+            # la caméra a pivoté : on garde l'ancienne orientation tant que le stick ne change pas franchement
+            if L[1] is None: L[1] = (ix / mag, iy / mag)
+            elif ix / mag * L[1][0] + iy / mag * L[1][1] < 0.6: L[0], L[1] = s.cam_tgt, None
+        yaw = L[0]
+        fx, fy, rx, ry = math.sin(yaw), -math.cos(yaw), math.cos(yaw), math.sin(yaw)
+        wx = ix * rx - iy * fx
+        wy = ix * ry - iy * fy
+        nx, ny, _ = norm(wx, wy)
+        return nx, ny, mag
+
+    def human(s, t, dt):
+        pd = s.pad_of(t)
+        p = s.ctrl[t]
+        if p is None or pd is None: return
+        pk = s.puck
+        wx, wy, mag = s.input_world(t, pd)
+        o = pk.owner
+        if pd.ea:
+            if o is p: s.do_pass(p, wx, wy)
+            elif o is not None and o.team == t: s.do_pass(o, 0, 0, target=p)     # appel de passe
+            else:
+                q = s.nearest(t, pk.x, pk.y)
+                if q is not None and q is not p:
+                    s.ctrl[t] = p = q
+                    s.app.audio.play('blip', 0.5)
+        if pk.owner is p:
+            if pd.b:
+                p.charge = 0.0 if p.charge < 0 else min(1.0, p.charge + dt / 0.7)
+            elif p.charge >= 0:
+                s.do_shoot(p, wx, wy, p.charge)
+                p.charge = -1.0
+        else:
+            p.charge = -1.0
+            if pd.eb and p.check_cd <= 0 and p.stun <= 0:
+                s.start_check(p, wx if mag else math.cos(p.face), wy if mag else math.sin(p.face))
+        if p.stun <= 0 and p.check_t <= 0:
+            v = s.maxspd(p) * mag
+            s.steer(p, wx * v, wy * v, dt)
+
+    def nearest(s, t, x, y, exclude=None):
+        best, bd = None, 1e18
+        for q in s.team[t]:
+            if q.goalie or q is exclude or q.stun > 0.3: continue
+            d = (q.x - x) ** 2 + (q.y - y) ** 2
+            if d < bd: best, bd = q, d
+        return best
+
+    # ---------------------------------------------------------- mouvements
+    def steer(s, p, tx, ty, dt):
+        dvx, dvy = tx - p.vx, ty - p.vy
+        d = math.hypot(dvx, dvy)
+        if abs(tx) + abs(ty) < 1e-6: m = 95 * dt
+        else: m = 270 * p.spd * dt
+        if d > m:
+            dvx, dvy = dvx / d * m, dvy / d * m
+        p.vx += dvx
+        p.vy += dvy
+
+    def goto(s, p, x, y, f, dt):
+        dx, dy, d = norm(x - p.x, y - p.y)
+        sp = s.maxspd(p) * f
+        if d < 22: sp *= d / 22
+        if d < 1.5: sp = 0
+        s.steer(p, dx * sp, dy * sp, dt)
+
+    def start_check(s, p, dx, dy):
+        dx, dy, _ = norm(dx, dy)
+        if dx == 0 and dy == 0: dx, dy = math.cos(p.face), math.sin(p.face)
+        p.check_t = 0.28
+        p.check_cd = 0.9
+        sp = max(math.hypot(p.vx, p.vy), 112)
+        p.vx, p.vy = dx * sp, dy * sp
+        p.face = math.atan2(dy, dx)
+
+    def hit(s, p, q):
+        nx, ny, _ = norm(q.x - p.x, q.y - p.y)
+        q.stun = 1.1
+        q.charge = -1.0
+        q.vx, q.vy = nx * 80, ny * 80
+        p.vx *= 0.35
+        p.vy *= 0.35
+        p.check_t = 0.0
+        p.hits += 1
+        s.hitc[p.team] += 1
+        s.shake = 3.0
+        s.app.audio.play('hit')
+        if s.puck.owner is q:
+            s.loose(q, nx * 55 + random.uniform(-40, 40), ny * 55 + random.uniform(-40, 40))
+
+    def physics(s, dt, live):
+        pk = s.puck
+        for p in s.pl:
+            if p.stun > 0:
+                p.vx *= max(0.0, 1 - 2.6 * dt)
+                p.vy *= max(0.0, 1 - 2.6 * dt)
+            if p.check_t > 0:
+                p.check_t -= dt
+                if live:
+                    for q in s.team[1 - p.team]:
+                        if q.goalie or q.stun > 0: continue
+                        if q is not pk.owner and (q.x - pk.x) ** 2 + (q.y - pk.y) ** 2 > 30 ** 2: continue
+                        if (q.x - p.x) ** 2 + (q.y - p.y) ** 2 < 12.5 ** 2:
+                            s.hit(p, q)
+                            break
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            sp = math.hypot(p.vx, p.vy)
+            if p.stun <= 0:
+                if sp > 12 and not p.goalie:
+                    a = math.atan2(p.vy, p.vx)
+                    rate = 7.0 if pk.owner is p else 11.0
+                    p.face += clamp(angdiff(p.face, a), -rate * dt, rate * dt)
+                elif p.goalie or sp < 12:
+                    a = math.atan2(pk.y - p.y, pk.x - p.x)
+                    p.face += clamp(angdiff(p.face, a), -6 * dt, 6 * dt)
+            p.anim += sp * dt * 0.085
+            x, y, nx, ny, hitb = rink_clamp(p.x, p.y, p.r)
+            if hitb:
+                p.x, p.y = x, y
+                vn = p.vx * nx + p.vy * ny
+                if vn < 0:
+                    p.vx -= 1.35 * vn * nx
+                    p.vy -= 1.35 * vn * ny
+            for e in (0, 1):
+                s.push_box(p, *net_box(e, p.r * 0.6))
+        n = len(s.pl)
+        for i in range(n):
+            a = s.pl[i]
+            for j in range(i + 1, n):
+                b = s.pl[j]
+                dx, dy = b.x - a.x, b.y - a.y
+                R = a.r + b.r
+                d2 = dx * dx + dy * dy
+                if d2 >= R * R or d2 < 1e-9: continue
+                d = math.sqrt(d2)
+                nx, ny = dx / d, dy / d
+                push = (R - d) / 2
+                wa, wb = (0.2, 1.8) if a.goalie else (1.8, 0.2) if b.goalie else (1.0, 1.0)
+                a.x -= nx * push * wa
+                a.y -= ny * push * wa
+                b.x += nx * push * wb
+                b.y += ny * push * wb
+                vr = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny
+                if vr < 0:
+                    k = vr * 0.4
+                    a.vx += k * nx
+                    a.vy += k * ny
+                    b.vx -= k * nx
+                    b.vy -= k * ny
+                if live and a.team != b.team:
+                    if pk.owner is a: s.contact_steal(a, b, dt)
+                    elif pk.owner is b: s.contact_steal(b, a, dt)
+        if live: s.update_puck(dt)
+        elif pk.in_net is None and s.state != 'stop' and pk.owner is None:
+            s.move_puck_free(dt, False)
+
+    def push_box(s, p, x0, y0, x1, y1):
+        if not (x0 < p.x < x1 and y0 < p.y < y1): return
+        dl, dr, dt_, db = p.x - x0, x1 - p.x, p.y - y0, y1 - p.y
+        m = min(dl, dr, dt_, db)
+        if m == dl: p.x, p.vx = x0, min(p.vx, 0)
+        elif m == dr: p.x, p.vx = x1, max(p.vx, 0)
+        elif m == dt_: p.y, p.vy = y0, min(p.vy, 0)
+        else: p.y, p.vy = y1, max(p.vy, 0)
+
+    # ---------------------------------------------------------- rondelle
+    def blade(s, p, k=8.0):
+        c, sn = math.cos(p.face), math.sin(p.face)
+        return p.x + c * k - sn * 1.5, p.y + sn * k + c * 1.5
+
+    def loose(s, o, vx=None, vy=None):
+        pk = s.puck
+        pk.owner = None
+        pk.vx = o.vx * 0.8 + random.uniform(-35, 35) if vx is None else vx
+        pk.vy = o.vy * 0.8 + random.uniform(-35, 35) if vy is None else vy
+        pk.last = o
+        pk.shot = pk.pass_to = None
+        pk.rolled = set()
+        o.nopick = 0.45
+        o.charge = -1.0
+
+    def gain(s, p):
+        pk = s.puck
+        prev = pk.last
+        was_pass = pk.pass_to is p
+        pk.owner = p
+        pk.shot = pk.pass_to = None
+        pk.rolled = set()
+        pk.last = p
+        if pk.chain and pk.chain[0].team != p.team: pk.chain = []
+        if not pk.chain or pk.chain[0] is not p: pk.chain.insert(0, p)
+        del pk.chain[3:]
+        p.recv_t = 0.0
+        s.app.audio.play('catch')
+        for t in (0, 1):
+            if s.humans[t] is None: continue
+            if p.team == t: s.ctrl[t] = p
+            elif s.cfg['autosw'] and (prev is None or prev.team == t or prev.goalie):
+                c = s.ctrl[t]
+                if c is None or math.hypot(c.x - p.x, c.y - p.y) > 26:
+                    s.ctrl[t] = s.nearest(t, p.x, p.y) or c
+        pd = s.pad_of(p.team)
+        if was_pass and pd and s.ctrl[p.team] is p and pd.b:
+            wx, wy, _ = s.input_world(p.team, pd)
+            s.do_shoot(p, wx, wy, 0.55, onetimer=True)
+
+    def contact_steal(s, c, o, dt):
+        if o.stun > 0 or c.stun > 0: return
+        bx, by = s.blade(o, 7)
+        pk = s.puck
+        if (bx - pk.x) ** 2 + (by - pk.y) ** 2 > 9 ** 2 and (o.x - pk.x) ** 2 + (o.y - pk.y) ** 2 > 8 ** 2: return
+        if random.random() < 1.1 * s.dfac(o.team, 'steal') * dt:
+            s.app.audio.play('stick')
+            if random.random() < 0.5:
+                pk.owner = None
+                s.gain(o)
+            else:
+                s.loose(c)
+
+    def pick_pass_target(s, p, dx, dy):
+        if abs(dx) + abs(dy) < 0.2: dx, dy = math.cos(p.face), math.sin(p.face)
+        best, bs = None, -9.0
+        for q in s.team[p.team]:
+            if q is p or q.goalie or q.stun > 0: continue
+            vx, vy, d = norm(q.x - p.x, q.y - p.y)
+            if d < 14 or d > 280: continue
+            c = vx * dx + vy * dy
+            if c < 0.35: continue
+            sc = c * 2 - d / 320 - s.lane_block(p, q) * 1.1
+            if sc > bs: best, bs = q, sc
+        return best
+
+    def lane_block(s, p, q):
+        ax, ay = p.x, p.y
+        bx, by = q.x, q.y
+        L2 = (bx - ax) ** 2 + (by - ay) ** 2 or 1
+        n = 0
+        for o in s.team[1 - p.team]:
+            t = clamp(((o.x - ax) * (bx - ax) + (o.y - ay) * (by - ay)) / L2, 0, 1)
+            if (ax + (bx - ax) * t - o.x) ** 2 + (ay + (by - ay) * t - o.y) ** 2 < 9 ** 2: n += 1
+        return n
+
+    def do_pass(s, p, dx, dy, target=None):
+        pk = s.puck
+        if pk.owner is not p: return
+        q = target or s.pick_pass_target(p, dx, dy)
+        if q is not None:
+            d = math.hypot(q.x - p.x, q.y - p.y)
+            sp = clamp(175 + d * 0.65, 190, 310)
+            lt = d / sp * 0.85
+            ux, uy, _ = norm(q.x + q.vx * lt - pk.x, q.y + q.vy * lt - pk.y)
+        else:
+            ux, uy, _ = norm(dx, dy) if abs(dx) + abs(dy) > 0.2 else (math.cos(p.face), math.sin(p.face), 1)
+            sp = 230
+        pk.owner = None
+        pk.vx, pk.vy = ux * sp, uy * sp
+        pk.vz = 0.0
+        pk.pass_to = q
+        pk.shot = None
+        pk.rolled = set()
+        pk.last = p
+        p.nopick = 0.3
+        p.charge = -1.0
+        s.app.audio.play('pass')
+        if q is not None and s.humans[p.team] is not None and s.ctrl[p.team] is p:
+            s.ctrl[p.team] = q
+
+    def do_shoot(s, p, ax, ay, charge, onetimer=False):
+        pk = s.puck
+        if pk.owner is not p: return
+        end = s.attack_end[p.team]
+        gy = goal_y(end)
+        aim = clamp(ax * 1.7, -1, 1) if abs(ax) > 0.25 else random.choice((-1, 1)) * random.uniform(0.3, 1.0)
+        tx, ty = CX + aim * (NET_HW - 1.8), gy - into(end) * 1.0
+        ux, uy, d = norm(tx - pk.x, ty - pk.y)
+        sig = (0.042 + 0.035 * charge) * s.dfac(p.team, 'aim') / TEAMS[s.ti[p.team]]['sh']
+        a = math.atan2(uy, ux) + random.gauss(0, sig)
+        sp = 255 + 215 * charge + (35 if onetimer else 0)
+        pk.owner = None
+        pk.vx, pk.vy = math.cos(a) * sp, math.sin(a) * sp
+        pk.vz = random.uniform(0, 12) + charge * random.uniform(8, 36)
+        pk.shot = dict(by=p, x=pk.x, d=d, onet=onetimer, counted=False)
+        pk.pass_to = None
+        pk.rolled = set()
+        pk.last = p
+        p.nopick = 0.35
+        p.shots += 1
+        s.app.audio.play('slap' if charge > 0.45 or onetimer else 'wrist')
+
+    def update_puck(s, dt):
+        pk = s.puck
+        if pk.in_net is not None: return
+        o = pk.owner
+        if o is not None:
+            if o.stun > 0:
+                s.loose(o)
+                return
+            wob = math.sin(s.time * 13 + o.idx) * 1.2
+            bx, by = s.blade(o)
+            bx += -math.sin(o.face) * wob
+            by += math.cos(o.face) * wob
+            ox, oy = pk.x, pk.y
+            x, y, _, _, _ = rink_clamp(bx, by, PKR)
+            pk.x, pk.y, pk.z = x, y, 0.0
+            pk.vx, pk.vy = o.vx, o.vy
+            # tir « en voleur » : la rondelle portée peut entrer dans le filet
+            for e in (0, 1):
+                if s.cross_goal(e, ox, oy, 0.0): return
+                x0, y0, x1, y1 = net_box(e)
+                if x0 < pk.x < x1 and y0 < pk.y < y1: s.loose(o, -pk.vx * 0.3, -pk.vy * 0.3)
+            # le gardien peut piquer la rondelle
+            for g in s.goalies:
+                if g.team != o.team and (g.x - pk.x) ** 2 + (g.y - pk.y) ** 2 < 9 ** 2 and random.random() < 2.2 * dt:
+                    gy = goal_y(s.own_end(g.team))
+                    s.loose(o, random.uniform(-60, 60), into(s.own_end(g.team)) * 90)
+                    s.app.audio.play('pad')
+                    return
+            return
+        s.move_puck_free(dt, True)
+
+    def move_puck_free(s, dt, live):
+        pk = s.puck
+        sp = math.hypot(pk.vx, pk.vy)
+        n = max(1, int(sp * dt / 2.5) + 1)
+        h = dt / n
+        for _ in range(n):
+            ox, oy = pk.x, pk.y
+            pk.x += pk.vx * h
+            pk.y += pk.vy * h
+            if pk.z > 0 or pk.vz > 0:
+                pk.vz -= 170 * h
+                pk.z += pk.vz * h
+                if pk.z <= 0:
+                    pk.z = 0.0
+                    pk.vz = -pk.vz * 0.3 if pk.vz < -25 else 0.0
+            x, y, nx, ny, hitb = rink_clamp(pk.x, pk.y, PKR)
+            if hitb:
+                pk.x, pk.y = x, y
+                vn = pk.vx * nx + pk.vy * ny
+                if vn < 0:
+                    if vn < -55 and live: s.app.audio.play('board', min(1, -vn / 250))
+                    tx, ty = pk.vx - vn * nx, pk.vy - vn * ny
+                    pk.vx = tx * 0.9 - vn * 0.55 * nx
+                    pk.vy = ty * 0.9 - vn * 0.55 * ny
+                    pk.pass_to = None
+            for e in (0, 1):
+                if s.puck_net(e, ox, oy, live): return
+            if not live: continue
+            if s.puck_goalies(): return
+            if s.puck_pickups(): return
+        sp = math.hypot(pk.vx, pk.vy)
+        if sp > 0:
+            dec = (6 + 0.3 * sp) * dt if pk.z > 0 else (18 + 0.32 * sp) * dt
+            k = max(0.0, sp - dec) / sp
+            pk.vx *= k
+            pk.vy *= k
+        if sp < 170: pk.rolled = {g for g in pk.rolled if g.goalie} if sp > 60 else set()
+        if sp < 120 and pk.pass_to is not None and math.hypot(pk.x - pk.pass_to.x, pk.y - pk.pass_to.y) > 60:
+            pk.pass_to = None
+
+    def cross_goal(s, e, ox, oy, z):
+        pk = s.puck
+        gy = goal_y(e)
+        ii = into(e)
+        a = (oy - gy) * ii
+        b = (pk.y - gy) * ii
+        if a > 0 >= b:
+            t = a / (a - b)
+            xc = ox + (pk.x - ox) * t
+            if abs(xc - CX) < NET_HW - PKR * 0.6 and z < CROSSBAR:
+                s.score_goal(e)
+                return True
+        return False
+
+    def puck_net(s, e, ox, oy, live):
+        pk = s.puck
+        gy = goal_y(e)
+        sp = math.hypot(pk.vx, pk.vy)
+        if pk.z < CROSSBAR + 1:
+            for px_ in (CX - NET_HW, CX + NET_HW):
+                dx, dy = pk.x - px_, pk.y - gy
+                d = math.hypot(dx, dy)
+                if d < PKR + 1.3 and d > 1e-6:
+                    nx, ny = dx / d, dy / d
+                    vn = pk.vx * nx + pk.vy * ny
+                    if vn < 0:
+                        pk.vx -= 1.75 * vn * nx
+                        pk.vy -= 1.75 * vn * ny
+                    pk.x, pk.y = px_ + nx * (PKR + 1.35), gy + ny * (PKR + 1.35)
+                    if live and sp > 80:
+                        s.app.audio.play('post')
+                        if pk.shot: s.flash('post', 1.2)
+        if live and s.cross_goal(e, ox, oy, pk.z): return True
+        if pk.z < CROSSBAR:
+            x0, y0, x1, y1 = net_box(e, PKR)
+            if x0 < pk.x < x1 and y0 < pk.y < y1:
+                ii = into(e)
+                dl, dr = pk.x - x0, x1 - pk.x
+                dbk = (pk.y - y0) if e == 0 else (y1 - pk.y)
+                m = min(dl, dr, dbk)
+                if m == dl: pk.x, pk.vx = x0, -abs(pk.vx) * 0.5
+                elif m == dr: pk.x, pk.vx = x1, abs(pk.vx) * 0.5
+                else:
+                    if e == 0: pk.y, pk.vy = y0, -abs(pk.vy) * 0.5
+                    else: pk.y, pk.vy = y1, abs(pk.vy) * 0.5
+        return False
+
+    def puck_goalies(s):
+        pk = s.puck
+        sp = math.hypot(pk.vx, pk.vy)
+        for g in s.goalies:
+            if g in pk.rolled: continue
+            dx, dy = pk.x - g.x, pk.y - g.y
+            if dx * dx + dy * dy > 9.5 ** 2 or pk.z > 11: continue
+            own = s.own_end(g.team)
+            ii = into(own)
+            if sp < 75:
+                pk.rolled.add(g)
+                s.goalie_slow(g)
+                return s.state != 'play'
+            if pk.vy * ii >= 0: continue
+            pk.rolled.add(g)
+            shot = pk.shot
+            if shot:
+                pr = 0.80 * TEAMS[s.ti[g.team]]['gk'] * s.dfac(g.team, 'goalie')
+                pr -= max(0, sp - 250) / 1000
+                if shot['onet']: pr -= 0.14
+                if s.time - s.last_save < 1.1: pr -= 0.2
+                if abs(shot['x'] - CX) > 50: pr += 0.06
+                if math.hypot(g.vx, g.vy) > 45: pr -= 0.05
+                pr += clamp((shot['d'] - 60) / 600, 0, 0.08)
+                pr = clamp(pr, 0.25, 0.97)
+            else:
+                pr = 0.97
+            if random.random() < pr:
+                s.save(g, shot, sp)
+                return s.state != 'play'
+        return False
+
+    def save(s, g, shot, sp):
+        pk = s.puck
+        ii = into(s.own_end(g.team))
+        if shot and not shot['counted']:
+            shot['counted'] = True
+            s.sog[1 - g.team] += 1
+            g.saves += 1
+        s.app.audio.play('pad')
+        pk.chain = [g]
+        pk.last = g
+        if shot and sp < 340 and random.random() < 0.42:
+            s.freeze(g)
+            return
+        pk.vx = random.uniform(-0.9, 0.9) * sp * 0.3
+        pk.vy = ii * sp * random.uniform(0.2, 0.34)
+        pk.vz = 0.0
+        pk.z = min(pk.z, 2.0)
+        pk.shot = None
+        pk.pass_to = None
+        s.last_save = s.time
+        if shot: s.flash('save', 0.9)
+
+    def freeze(s, g):
+        pk = s.puck
+        pk.vx = pk.vy = pk.vz = 0.0
+        pk.z = 0.0
+        pk.x, pk.y = g.x, g.y + into(s.own_end(g.team)) * 3
+        s.state = 'stop'
+        s.st = 0.0
+        s.app.audio.play('whistle')
+        s.flash('save', 1.4)
+        s.fo_spot = min(FO_DOTS, key=lambda d: (d[0] - pk.x) ** 2 + (d[1] - pk.y) ** 2)
+
+    def goalie_slow(s, g):
+        pk = s.puck
+        if any((q.x - pk.x) ** 2 + (q.y - pk.y) ** 2 < 26 ** 2 for q in s.team[1 - g.team] if not q.goalie):
+            pk.chain = [g]
+            s.freeze(g)
+            return
+        q = s.nearest(g.team, g.x, g.y)
+        if q is None: return
+        ux, uy, d = norm(q.x - pk.x, q.y - pk.y)
+        pk.vx, pk.vy = ux * 200, uy * 200
+        pk.pass_to = q
+        pk.last = g
+        pk.chain = [g]
+        g.nopick = 0.5
+        s.app.audio.play('pass')
+
+    def puck_pickups(s):
+        pk = s.puck
+        if pk.z > 5: return False
+        sp = math.hypot(pk.vx, pk.vy)
+        best, bd = None, 99.0
+        for p in s.skaters:
+            if p.stun > 0 or p.nopick > 0: continue
+            bx, by = s.blade(p, 7)
+            d = min(math.hypot(pk.x - bx, pk.y - by), math.hypot(pk.x - p.x, pk.y - p.y) + 1.5)
+            rad = 10.0 if p is pk.pass_to else 6.5
+            if d > rad: continue
+            if p in pk.rolled: continue
+            if sp > 240 and p is not pk.pass_to:
+                pk.rolled.add(p)
+                if random.random() < 0.3:
+                    a = math.atan2(pk.vy, pk.vx) + random.uniform(-1.2, 1.2)
+                    pk.vx, pk.vy = math.cos(a) * sp * 0.45, math.sin(a) * sp * 0.45
+                    pk.shot = None
+                    pk.last = p
+                    s.app.audio.play('stick')
+                continue
+            if pk.pass_to is not None and p.team != pk.pass_to.team:
+                pk.rolled.add(p)
+                if random.random() > 0.55 * s.dfac(p.team, 'steal'): continue
+            if d < bd: best, bd = p, d
+        if best is not None:
+            s.gain(best)
+            return True
+        return False
+
+    def score_goal(s, e):
+        pk = s.puck
+        t = 0 if s.attack_end[0] == e else 1
+        s.score[t] += 1
+        if not (pk.shot and pk.shot['counted']): s.sog[t] += 1
+        scorer = pk.chain[0] if pk.chain and pk.chain[0].team == t and not pk.chain[0].goalie else None
+        if scorer is None and pk.owner is not None and pk.owner.team == t: scorer = pk.owner
+        assists = [q for q in pk.chain[1:3] if q.team == t and q is not scorer] if scorer else []
+        if scorer: scorer.g += 1
+        for q in assists: q.a += 1
+        s.goal_info = (t, scorer, assists)
+        gy = goal_y(e)
+        if pk.owner is not None:
+            pk.owner.nopick = 1.0
+        pk.owner = None
+        pk.in_net = e
+        pk.x = clamp(pk.x, CX - NET_HW + 2, CX + NET_HW - 2)
+        pk.y = gy - into(e) * 4
+        pk.vx = pk.vy = pk.vz = 0.0
+        pk.z = 0.0
+        s.state = 'goal'
+        s.st = 0.0
+        s.shake = 4.0
+        s.flash('goal', 3.2)
+        s.app.audio.play('horn')
+        s.app.audio.play('crowd', 0.8)
+        if s.humans[t] is not None or s.demo: s.app.audio.play('charge', 0.8)
+
+    def after_goal(s):
+        if s.period >= 4:
+            s.finish()
+        else:
+            s.faceoff(CX, RL / 2)
+
+    def end_period(s):
+        s.app.audio.play('horn')
+        s.app.audio.play('whistle')
+        s.state = 'pend'
+        s.st = 0.0
+        if s.period >= 3 and (s.score[0] != s.score[1] or s.period >= 4):
+            s.finish()
+
+    def next_period(s):
+        s.period += 1
+        s.attack_end = [1 - x for x in s.attack_end]
+        s.clock = s.plen if s.period <= 3 else min(s.plen, 180)
+        s.faceoff(CX, RL / 2)
+
+    def finish(s):
+        s.state = 'over'
+        s.st = 0.0
+        s.result = s.stars()
+
+    def stars(s):
+        w = 0 if s.score[0] > s.score[1] else 1 if s.score[1] > s.score[0] else None
+        def val(p):
+            v = p.g * 3 + p.a * 2 + p.hits * 0.4 + p.saves * 0.22 + p.shots * 0.15
+            if w is not None and p.team == w: v += 0.6
+            if p.goalie and s.score[1 - p.team] == 0: v += 2.5
+            return v + random.random() * 0.01
+        return sorted(s.pl, key=val, reverse=True)[:3]
+
+    def flash(s, k, t):
+        s.msg = k
+        s.msg_t = t
+
+    # ---------------------------------------------------------- IA
+    def assign_chasers(s):
+        pk = s.puck
+        o = pk.owner
+        for t in (0, 1):
+            s.chaser[t] = None
+            if o is not None and o.team == t: continue
+            tx, ty = (o.x + o.vx * 0.2, o.y + o.vy * 0.2) if o else (pk.x + pk.vx * 0.15, pk.y + pk.vy * 0.15)
+            hc = s.ctrl[t]
+            best, bd = None, 1e18
+            for p in s.team[t]:
+                if p.goalie or p.stun > 0 or p is hc: continue
+                d = (p.x - tx) ** 2 + (p.y - ty) ** 2
+                if d < bd: best, bd = p, d
+            if hc is not None and o is not None and (hc.x - tx) ** 2 + (hc.y - ty) ** 2 < bd: best = None
+            s.chaser[t] = best
+
+    def ai_skater(s, p, dt):
+        if p.stun > 0 or p.check_t > 0: return
+        pk = s.puck
+        o = pk.owner
+        t = p.team
+        if o is p: return s.ai_carrier(p, dt)
+        ours = (o is not None and o.team == t) or (o is None and pk.last is not None and pk.last.team == t and p is not s.chaser[t])
+        if p is s.chaser[t]:
+            if o is not None:
+                tx, ty = o.x + o.vx * 0.25, o.y + o.vy * 0.25
+                d = math.hypot(o.x - p.x, o.y - p.y)
+                if d < 17 and p.check_cd <= 0 and random.random() < 0.22 * s.dfac(t, 'aggr') * dt and (o.x - p.x) * math.cos(p.face) + (o.y - p.y) * math.sin(p.face) > 0:
+                    s.start_check(p, o.x - p.x, o.y - p.y)
+                    return
+            else:
+                tx, ty = pk.x + pk.vx * 0.15, pk.y + pk.vy * 0.15
+            s.goto(p, tx, ty, 1.0, dt)
+            return
+        tx, ty = s.support_pos(p) if ours else s.defend_pos(p)
+        s.goto(p, tx, ty, 0.92, dt)
+
+    def support_pos(s, p):
+        t = p.team
+        pk = s.puck
+        pu = s.u(t, pk.y)
+        wob = math.sin(s.time * 0.9 + p.idx * 1.7) * 9
+        if p.role in ('LD', 'RD'):
+            u = 236 if pu > 230 else clamp(pu - 62, 30, 215)
+            lane = LANE[p.role] * 1.15
+        else:
+            if pu > 222:
+                lane, u = {'C': (0, 288), 'LW': (-40, 304), 'RW': (40, 298)}[p.role]
+                lane += wob
+                u += wob * 0.6
+            else:
+                u = clamp(pu + 55, 70, 300)
+                lane = LANE[p.role] + wob
+        return s.wx(t, lane), s.wy(t, u)
+
+    def defend_pos(s, p):
+        t = p.team
+        pk = s.puck
+        own = s.own_end(t)
+        gy = goal_y(own)
+        ii = into(own)
+        px_, py_ = pk.x, pk.y
+        pu = s.u(t, py_)
+        if p.role in ('LD', 'RD'):
+            side = s.wx(t, LANE[p.role]) - CX
+            if pu < 190:
+                nx, ny, d = norm(px_ - CX, py_ - gy)
+                k = min(42.0, d * 0.45)
+                tx, ty = CX + nx * k + side * 0.45, gy + ny * k
+                if (ty - gy) * ii < 10: ty = gy + ii * 10
+                return tx, ty
+            return CX + side, s.wy(t, clamp(pu - 55, 50, 190))
+        mk = MARK[p.role]
+        q = next(x for x in s.team[1 - t] if x.role == mk)
+        tx = q.x + (CX - q.x) * 0.2
+        ty = q.y + (gy + ii * 12 - q.y) * 0.25
+        return tx, ty
+
+    def ai_carrier(s, p, dt):
+        t = p.team
+        end = s.attack_end[t]
+        gy = goal_y(end)
+        ii = into(end)
+        depth = (p.y - gy) * ii         # distance devant la ligne de but adverse
+        if depth < 12:
+            tx, ty = CX + (34 if p.x > CX else -34), gy + ii * 24
+        else:
+            tx, ty = CX + clamp((p.x - CX) * 0.5, -22, 22), gy + ii * 30
+        fx, fy, dist = norm(tx - p.x, ty - p.y)
+        ax = ay = 0.0
+        pressure = 99.0
+        for q in s.team[1 - t]:
+            if q.goalie: continue
+            dx, dy = q.x - p.x, q.y - p.y
+            d = math.hypot(dx, dy)
+            pressure = min(pressure, d)
+            if d < 42 and d > 1e-3:
+                ahead = (dx * fx + dy * fy) / d
+                if ahead > -0.2:
+                    w = (42 - d) / 42
+                    side = dx * (-fy) + dy * fx
+                    sg = -1 if side > 0 else 1
+                    ax += -fy * sg * w * 1.6
+                    ay += fx * sg * w * 1.6
+        ux, uy, _ = norm(fx + ax, fy + ay)
+        v = s.maxspd(p)
+        s.steer(p, ux * v, uy * v, dt)
+        dg = math.hypot(CX - p.x, gy - p.y)
+        if depth > 5 and dg < 100 and p.recv_t > 0.12:
+            rate = 0.5 + max(0, 88 - dg) / 16
+            if p.recv_t < 0.45 and dg < 75: rate += 5
+            if random.random() < rate * dt:
+                ch = random.uniform(0, 1) if dg > 55 else random.uniform(0, 0.45)
+                s.do_shoot(p, random.uniform(-1, 1), 0, ch, onetimer=p.recv_t < 0.45)
+                return
+        if pressure < 17 and random.random() < 2.4 * dt:
+            q = s.pick_pass_target(p, fx, fy) or s.pick_pass_target(p, -fy, fx) or s.pick_pass_target(p, fy, -fx)
+            if q: s.do_pass(p, 0, 0, target=q)
+        elif s.u(t, p.y) < 200 and random.random() < 0.3 * dt:
+            q = s.pick_pass_target(p, fx, fy)
+            if q and s.lane_block(p, q) == 0: s.do_pass(p, 0, 0, target=q)
+
+    def ai_goalie(s, g, dt):
+        own = s.own_end(g.team)
+        gy = goal_y(own)
+        ii = into(own)
+        pk = s.puck
+        px_, py_ = pk.x, pk.y
+        dx, dy = px_ - CX, py_ - gy
+        if dy * ii < 2:
+            tx, ty = CX + (NET_HW - 2) * (1 if dx > 0 else -1), gy + ii * 4
+        else:
+            nx, ny, d = norm(dx, dy)
+            out = clamp(4 + d * 0.06, 5, 11)
+            tx, ty = CX + nx * out, gy + ny * out
+            tx = clamp(tx, CX - NET_HW - 2, CX + NET_HW + 2)
+            if (ty - gy) * ii < 4: ty = gy + ii * 4
+            if pk.owner is None and pk.shot and pk.vy * ii < 0 and abs(pk.vy) > 1:
+                tl = (gy + ii * 5 - pk.y) / pk.vy
+                if 0 < tl < 0.6:
+                    xi = pk.x + pk.vx * tl
+                    tx = clamp(lerp(tx, xi, 0.75), CX - NET_HW - 3, CX + NET_HW + 3)
+        s.goto(g, tx, ty, 1.0, dt)
+
+    # ---------------------------------------------------------- caméra
+    def update_cam(s, dt):
+        pk = s.puck
+        mode = s.cfg['cam']
+        o = pk.owner
+        px_, py_ = (o.x, o.y) if o is not None else (pk.x, pk.y)
+        tgt = s.cam_tgt
+        if mode == 'zone':
+            if py_ < RL / 2 - 18: tgt = 0.0
+            elif py_ > RL / 2 + 18: tgt = math.pi
+        elif mode == 'poss':
+            w = o or pk.last
+            if w is not None: tgt = 0.0 if s.attack_end[w.team] == 0 else math.pi
+        else:
+            tgt = 0.0
+        s.cam_tgt = tgt
+        d = angdiff(s.cam_yaw, tgt)
+        if abs(d) > math.pi - 1e-3: d = abs(d)
+        if abs(d) < 0.002: s.cam_yaw = tgt
+        else: s.cam_yaw += math.copysign(min(abs(d), (1.2 + abs(d) * 4.2) * dt), d)
+        fx, fy = math.sin(s.cam_yaw), -math.cos(s.cam_yaw)
+        tx = CX + (px_ - CX) * 0.45
+        ty = py_ + pk.vy * 0.06 * (1 if o is None else 0)
+        # ne pas montrer trop de gradins derrière le filet du fond
+        pr = (tx - CX) * fx + (ty - RL / 2) * fy
+        lim = RL / 2 - 112
+        if pr > lim:
+            tx -= fx * (pr - lim)
+            ty -= fy * (pr - lim)
+        k = min(1.0, 5.5 * dt)
+        s.cam_x += (tx - s.cam_x) * k
+        s.cam_y += (ty - s.cam_y) * k
+
+    # ---------------------------------------------------------- rendu
+    def render(s, surf):
+        app = s.app
+        sw = app.sw
+        sh = s.shake
+        jx, jy = (random.uniform(-sh, sh), random.uniform(-sh, sh)) if sh > 0 else (0, 0)
+        v = View(s.cam_yaw, s.cam_x + jx * 0.6, s.cam_y + jy * 0.6, sw)
+        app.draw_floor(surf, v)
+        app.draw_walls(surf, v)
+        pk = s.puck
+        items = []
+        # ombres et anneaux de contrôle
+        for p in s.pl:
+            pr = v.proj(p.x, p.y)
+            if pr is None: continue
+            x, y, sc, fw = pr
+            w = (p.r * 2.6) * sc
+            pygame.draw.ellipse(surf, (150, 168, 190), (x - w / 2, y - w * 0.18, w, w * 0.36))
+            for t in (0, 1):
+                if s.ctrl[t] is p and s.state != 'over':
+                    col = (255, 220, 40) if t == 0 or s.humans[0] is None else (60, 230, 255)
+                    pygame.draw.ellipse(surf, col, (x - w / 2 - 2, y - w * 0.22 - 1, w + 4, w * 0.44 + 2), 1)
+            items.append((fw, 0, p, pr))
+        for e in (0, 1):
+            pr = v.proj(CX, goal_y(e) - into(e) * 3)
+            if pr: items.append((pr[3], 1, e, pr))
+        prp = v.proj(pk.x, pk.y)
+        if prp: items.append((prp[3] - 0.5, 2, pk, prp))
+        items.sort(key=lambda it: -it[0])
+        for fw, kind, obj, pr in items:
+            if kind == 0: s.draw_player(surf, v, obj, pr)
+            elif kind == 1: app.draw_net(surf, v, obj)
+            else: s.draw_puck(surf, v, pr)
+        app.draw_rails(surf, v)
+        s.draw_hud(surf)
+
+    def draw_player(s, surf, v, p, pr):
+        app = s.app
+        x, y, sc, fw = pr
+        d, sx, sy = v.screen_dir(p.face)
+        moving = math.hypot(p.vx, p.vy) > 14
+        frame = 0 if not moving else 1 + int(p.anim) % 2
+        kit = s.kits[p.team]
+        q = round(sc / S_MID * 10) / 10
+        if p.stun > 0:
+            img = app.sprite(('down', p.team, p.idx, d in (1, 2, 3), q), lambda: s.fallen(kit, d in (1, 2, 3)), q)
+        elif p.goalie:
+            img = app.sprite(('g', p.team, d, frame if moving else 0, q), lambda: s.goalie_img(kit, d, frame if moving else 0), q)
+        else:
+            img = app.sprite(('s', p.team, p.idx if d in (0, 1, 7) else -1, d, frame, q), lambda: s.skater_img(kit, d, frame, p.num), q)
+        # bâton
+        stick_front = sy > -0.2
+        if p.stun <= 0 and not p.goalie:
+            if not stick_front: s.draw_stick(surf, v, p, sc)
+        surf.blit(img, (int(x - img.get_width() / 2), int(y - img.get_height() + 2 * sc / S_MID)))
+        if p.stun <= 0:
+            if not p.goalie and stick_front: s.draw_stick(surf, v, p, sc)
+            if p.goalie:
+                s.draw_stick(surf, v, p, sc, k=7, hz=3)
+        # repère du joueur contrôlé
+        for t in (0, 1):
+            if s.ctrl[t] is p and s.humans[t] is not None and s.state != 'over':
+                col = (255, 220, 40) if t == 0 or s.humans[0] is None else (60, 230, 255)
+                ty = y - img.get_height() - 3
+                pygame.draw.polygon(surf, col, [(x - 3, ty - 4), (x + 3, ty - 4), (x, ty)])
+                if p.charge >= 0:
+                    w = 18
+                    pygame.draw.rect(surf, (20, 20, 30), (x - w / 2 - 1, ty - 9, w + 2, 4))
+                    pygame.draw.rect(surf, mix((80, 220, 80), (240, 60, 40), p.charge), (x - w / 2, ty - 8, w * p.charge, 2))
+
+    def draw_stick(s, surf, v, p, sc, k=9.0, hz=7.0):
+        c, sn = math.cos(p.face), math.sin(p.face)
+        hx, hy = p.x + c * 2 - sn * 2.5, p.y + sn * 2 + c * 2.5
+        bx, by = s.blade(p, k)
+        a = v.proj(hx, hy)
+        b = v.proj(bx, by)
+        e = v.proj(bx - sn * 2.6, by + c * 2.6)
+        if not a or not b or not e: return
+        wd = max(1, int(sc * 0.75))
+        pygame.draw.line(surf, (70, 46, 28), (a[0], a[1] - hz * a[2]), (b[0], b[1]), wd)
+        pygame.draw.line(surf, (24, 24, 30), (b[0], b[1]), (e[0], e[1]), wd + 1)
+
+    def draw_puck(s, surf, v, pr):
+        pk = s.puck
+        x, y, sc, fw = pr
+        w = max(3, int(sc * 2.4))
+        h = max(2, int(w * 0.55))
+        pygame.draw.ellipse(surf, (140, 156, 176), (x - w / 2, y - h / 2 + 1, w, h))
+        yz = y - pk.z * sc
+        pygame.draw.ellipse(surf, (14, 14, 18), (x - w / 2, yz - h / 2 - 1, w, h))
+        if pk.z > 1.5: pygame.draw.line(surf, (60, 60, 70), (x - w / 2, yz - 1), (x + w / 2, yz - 1))
+
+    def skater_img(s, kit, d, frame, num):
+        if d <= 4: return skater_sprite(kit, d, frame, num if d in (0, 1) else None)
+        return pygame.transform.flip(skater_sprite(kit, 8 - d, frame, num if d == 7 else None), True, False) if d != 7 else \
+            pygame.transform.flip(skater_sprite(kit, 1, frame, None), True, False)
+
+    def goalie_img(s, kit, d, frame):
+        base = {0: 0, 1: 0, 2: 2, 3: 4, 4: 4, 5: 4, 6: 2, 7: 0}[d]
+        img = goalie_sprite(kit, base, frame)
+        return pygame.transform.flip(img, True, False) if d in (5, 6, 7) else img
+
+    def fallen(s, kit, right):
+        img = pygame.transform.rotate(skater_sprite(kit, 2, 0), -90 if right else 90)
+        return img
+
+    def draw_hud(s, surf):
+        app = s.app
+        sw = app.sw
+        fs, fm = app.font_s, app.font_m
+        # tableau
+        T0, T1 = TEAMS[s.ti[0]], TEAMS[s.ti[1]]
+        x0 = 5
+        pygame.draw.rect(surf, (12, 14, 22), (x0, 4, 132, 15))
+        pygame.draw.rect(surf, (90, 100, 130), (x0, 4, 132, 15), 1)
+        pygame.draw.rect(surf, s.kits[0]['j'], (x0 + 2, 6, 4, 11))
+        pygame.draw.rect(surf, s.kits[1]['j'], (x0 + 46, 6, 4, 11))
+        app.text(surf, T0['ab'], fs, (x0 + 8, 7), (235, 235, 245))
+        app.text(surf, str(s.score[0]), fs, (x0 + 34, 7), (255, 230, 90))
+        app.text(surf, T1['ab'], fs, (x0 + 52, 7), (235, 235, 245))
+        app.text(surf, str(s.score[1]), fs, (x0 + 78, 7), (255, 230, 90))
+        per = app.tr('ot') if s.period > 3 else app.tr('per')(s.period)
+        cl = max(0, int(math.ceil(s.clock)))
+        app.text(surf, '%s %d:%02d' % (per, cl // 60, cl % 60), fs, (x0 + 90, 7), (200, 220, 255))
+        if s.cfg['radar']: s.draw_radar(surf)
+        # message
+        if s.msg_t > 0 and s.msg:
+            if s.msg == 'goal':
+                k = s.msg_t
+                big = app.tr('goal')
+                col = (255, 220, 40) if int(k * 8) % 2 else (255, 255, 255)
+                app.text(surf, big, app.font_b, (sw / 2, 62), col, center=True, shadow=True)
+                g = s.goal_info
+                if g and g[1] is not None:
+                    line = '%s  #%d %s' % (TEAMS[s.ti[g[0]]]['ab'], g[1].num, g[1].name)
+                    app.text(surf, line, fm, (sw / 2, 92), (255, 255, 255), center=True, shadow=True)
+                    if g[2]:
+                        app.text(surf, app.tr('ast').format(', '.join(q.name for q in g[2])), fs, (sw / 2, 106), (220, 230, 255), center=True, shadow=True)
+            else:
+                app.text(surf, app.tr(s.msg), fm, (sw / 2, 70), (255, 255, 255), center=True, shadow=True)
+        if s.state == 'faceoff' and s.st < 0.9:
+            pass
+
+    def draw_radar(s, surf):
+        sw = s.app.sw
+        w, h = 26, 60
+        x0, y0 = sw - w - 5, 4
+        flip = abs(angdiff(s.cam_yaw, 0)) > math.pi / 2
+        pygame.draw.rect(surf, (14, 16, 26), (x0 - 1, y0 - 1, w + 2, h + 2))
+        pygame.draw.rect(surf, (200, 214, 230), (x0, y0, w, h), border_radius=6)
+        def m(x, y):
+            if flip: x, y = RW - x, RL - y
+            return x0 + x / RW * w, y0 + y / RL * h
+        for yy, c in ((BL_TOP, (40, 80, 200)), (BL_BOT, (40, 80, 200)), (RL / 2, (206, 40, 48))):
+            a = m(0, yy)
+            b = m(RW, yy)
+            pygame.draw.line(surf, c, a, b)
+        for p in s.pl:
+            x, y = m(p.x, p.y)
+            pygame.draw.rect(surf, s.kits[p.team]['j'], (x - 1, y - 1, 3, 3))
+            if s.ctrl[p.team] is p and s.humans[p.team] is not None:
+                pygame.draw.rect(surf, (255, 220, 40), (x - 2, y - 2, 5, 5), 1)
+        x, y = m(s.puck.x, s.puck.y)
+        pygame.draw.rect(surf, (10, 10, 10), (x - 1, y - 1, 2, 2))
+
+
+# ============================================================== APPLICATION ET ÉCRANS
+class App:
+    def __init__(s, headless=False, size=(1280, 720)):
+        s.headless = headless
+        if not headless:
+            try: pygame.mixer.pre_init(22050, -16, 1, 512)
+            except Exception: pass
+        pygame.init()
+        s.cfg = load_cfg()
+        s.fullscreen = ANDROID
+        s.size = size
+        s.make_window()
+        s.font_s = pygame.font.Font(None, 14)
+        s.font_m = pygame.font.Font(None, 20)
+        s.font_b = pygame.font.Font(None, 44)
+        s.font_t = pygame.font.Font(None, 56)
+        s.clock = pygame.time.Clock()
+        s.audio = Audio(s.cfg)
+        s.pads = [Pad(), Pad()]
+        s.joys = {}
+        s.touch = {}
+        s.touch_on = ANDROID
+        s.mode2p = False
+        s.spr = {}
+        s.perim = build_perimeter()
+        s.ads = s.make_ads()
+        s.set_rink(None)
+        s.loading()
+        s.audio.build()
+        s.audio.build_music()
+        s.scene = Title(s)
+
+    def make_window(s):
+        if s.headless:
+            s.screen = pygame.display.set_mode(s.size)
+        elif s.fullscreen:
+            s.screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        else:
+            s.screen = pygame.display.set_mode(s.size, pygame.RESIZABLE)
+        pygame.display.set_caption('Lancer Frappé')
+        if ANDROID: pygame.mouse.set_visible(False)
+        s.resize()
+
+    def resize(s):
+        W, H = s.screen.get_size()
+        s.sw = int(clamp(round(SH * W / max(1, H)), 300, 560))
+        s.surf = pygame.Surface((s.sw, SH))
+
+    def loading(s):
+        if s.headless: return
+        s.surf.fill((10, 12, 20))
+        s.text(s.surf, 'LANCER FRAPPÉ', s.font_b, (s.sw / 2, SH / 2 - 10), (255, 255, 255), center=True)
+        s.text(s.surf, '...', s.font_m, (s.sw / 2, SH / 2 + 22), (160, 180, 220), center=True)
+        s.present()
+
+    def tr(s, k):
+        return TXT[s.cfg['lang']].get(k, k)
+
+    def text(s, surf, t, font, pos, col, center=False, shadow=False, right=False):
+        img = font.render(t, False, col)
+        x, y = pos
+        if center: x -= img.get_width() / 2; y -= img.get_height() / 2
+        elif right: x -= img.get_width()
+        if shadow:
+            sh = font.render(t, False, (10, 10, 16))
+            for dx, dy in ((1, 1), (-1, 1), (1, -1), (-1, -1), (0, 2)):
+                surf.blit(sh, (x + dx, y + dy))
+        surf.blit(img, (x, y))
+        return img.get_width()
+
+    def make_ads(s):
+        out = []
+        f = pygame.font.Font(None, 16)
+        for t, bg, fg in ADS:
+            img = f.render(t, False, fg)
+            a = pygame.Surface((max(60, img.get_width() + 10), 12))
+            a.fill(bg)
+            a.blit(img, ((a.get_width() - img.get_width()) // 2, 1))
+            out.append(a)
+        return out
+
+    def set_rink(s, logo):
+        s.tex = build_rink(logo, s.font_m).convert()
+        s.rot = {0: (s.tex, s.tex.get_width() / 2, s.tex.get_height() / 2),
+                 180: None}
+        r = pygame.transform.rotate(s.tex, 180)
+        s.rot[180] = (r, r.get_width() / 2, r.get_height() / 2)
+        s.rot_last = None
+
+    def sprite(s, key, maker, q):
+        img = s.spr.get(key)
+        if img is None:
+            bkey = key[:-1] + (None,)
+            base = s.spr.get(bkey)
+            if base is None:
+                base = s.spr[bkey] = maker()
+            img = pygame.transform.scale(base, (max(1, round(base.get_width() * q)), max(1, round(base.get_height() * q))))
+            s.spr[key] = img
+        return img
+
+    # ---------------------------------------------------------- sol, bandes, filets
+    def draw_floor(s, dst, v):
+        dst.fill((26, 28, 40))
+        deg = math.degrees(v.yaw) % 360
+        dq = round(deg) % 360
+        if dq == 0: rs = s.rot[0]
+        elif dq == 180: rs = s.rot[180]
+        else:
+            if s.rot_last and s.rot_last[0] == dq: rs = s.rot_last[1]
+            else:
+                r = pygame.transform.rotate(s.tex, dq)
+                rs = (r, r.get_width() / 2, r.get_height() / 2)
+                s.rot_last = (dq, rs)
+        rot, rcx, rcy = rs
+        a = math.radians(dq)
+        tx, ty = v.px + PX - TW / 2, v.py + PY - TH / 2
+        c, sn = math.cos(a), math.sin(a)
+        prx = rcx + tx * c + ty * sn
+        pry = rcy - tx * sn + ty * c
+        W, H = rot.get_size()
+        cx = v.cx
+        scale = pygame.transform.scale
+        blit = dst.blit
+        for (a0, n, fwt, fwb, sc) in BANDS:
+            iy0 = int(pry - fwt)
+            iy1 = int(pry - fwb)
+            if iy1 <= iy0: iy1 = iy0 + 1
+            if iy0 < 0 or iy1 > H: continue
+            half = cx / sc
+            x0 = prx - half
+            cx0 = max(0, int(x0))
+            cx1 = min(W, int(prx + half) + 1)
+            if cx1 - cx0 < 1: continue
+            sub = rot.subsurface((cx0, iy0, cx1 - cx0, iy1 - iy0))
+            dx0 = (cx0 - x0) * sc
+            dw = (cx1 - cx0) * sc
+            blit(scale(sub, (max(1, int(dw) + 1), n)), (int(dx0), a0))
+
+    def draw_walls(s, dst, v):
+        s._rails = []
+        for (ax, ay, bx, by, nx, ny) in s.perim:
+            mx, my = (ax + bx) / 2, (ay + by) / 2
+            inner = (v.px - mx) * nx + (v.py - my) * ny < 0
+            pa = v.proj(ax, ay)
+            pb = v.proj(bx, by)
+            if not pa or not pb: continue
+            if not inner:
+                s._rails.append((pa, pb))
+                continue
+            if max(pa[0], pb[0]) < -4 or min(pa[0], pb[0]) > v.sw + 4: continue
+            lit = 0.82 + 0.18 * abs(ny)
+            for (z0, z1, col) in ((0, 1.3, (226, 192, 40)), (1.3, WALL_H - 0.9, (236, 236, 240)), (WALL_H - 0.9, WALL_H, (70, 90, 140))):
+                c = shade(col, lit)
+                pygame.draw.polygon(dst, c, [(pa[0], pa[1] - z0 * pa[2]), (pb[0], pb[1] - z0 * pb[2]),
+                                             (pb[0], pb[1] - z1 * pb[2]), (pa[0], pa[1] - z1 * pa[2])])
+        # publicités sur les bandes du fond
+        k = 0
+        for e in (0, 1):
+            y = 0 if e == 0 else RL
+            spans = [(CR + 2, CX - 2), (CX + 2, RW - CR - 2)]
+            if e == 1: spans = [(b, a) for a, b in reversed(spans)]
+            for i, (xa, xb) in enumerate(spans):
+                ad = s.ads[(e * 2 + i) % len(s.ads)]
+                pa = v.proj(xa, y)
+                pb = v.proj(xb, y)
+                if not pa or not pb: continue
+                if (v.py - y) * (-1 if e == 0 else 1) > 0: continue
+                if pb[0] - pa[0] < 6: continue
+                sc = (pa[2] + pb[2]) / 2
+                h = (WALL_H - 2.6) * sc
+                yb = (pa[1] + pb[1]) / 2 - 1.5 * sc
+                img = pygame.transform.scale(ad, (int(pb[0] - pa[0]), max(1, int(h))))
+                dst.blit(img, (pa[0], yb - h))
+
+    def draw_rails(s, dst, v):
+        for pa, pb in getattr(s, '_rails', []):
+            pygame.draw.line(dst, (70, 90, 140), (pa[0], pa[1] - WALL_H * pa[2]), (pb[0], pb[1] - WALL_H * pb[2]), 2)
+
+    def draw_net(s, dst, v, e):
+        gy = goal_y(e)
+        ii = into(e)
+        P = lambda x, y: v.proj(x, y)
+        ml, mr = P(CX - NET_HW, gy), P(CX + NET_HW, gy)
+        bl, br = P(CX - NET_HW + 1.5, gy - ii * NET_D), P(CX + NET_HW - 1.5, gy - ii * NET_D)
+        if not (ml and mr and bl and br): return
+        up = lambda p, z: (p[0], p[1] - z * p[2])
+        MLt, MRt, BLt, BRt = up(ml, CROSSBAR), up(mr, CROSSBAR), up(bl, 4.5), up(br, 4.5)
+        ML, MR, BL, BR = up(ml, 0), up(mr, 0), up(bl, 0), up(br, 0)
+        mesh = (226, 230, 238)
+        L = lambda a, b, c=mesh, w=1: pygame.draw.line(dst, c, a, b, w)
+        lp = lambda a, b, t: (lerp(a[0], b[0], t), lerp(a[1], b[1], t))
+        for k in range(6):
+            t = k / 5
+            L(lp(BL, BR, t), lp(BLt, BRt, t))                    # fond
+            L(lp(MLt, MRt, t), lp(BLt, BRt, t))                  # toit
+        for k in range(4):
+            t = k / 3
+            L(lp(ML, BL, t), lp(MLt, BLt, t))                    # côtés
+            L(lp(MR, BR, t), lp(MRt, BRt, t))
+            L(lp(BL, BLt, t), lp(BR, BRt, t))
+            L(lp(ML, MLt, t), lp(BL, BLt, t))
+            L(lp(MR, MRt, t), lp(BR, BRt, t))
+        red = (214, 34, 40)
+        w = max(1, int(ml[2] * 0.9))
+        L(ML, BL, red, 1)
+        L(BL, BR, red, 1)
+        L(BR, MR, red, 1)
+        L(ML, MLt, red, w + 1)
+        L(MR, MRt, red, w + 1)
+        L(MLt, MRt, red, w + 1)
+
+    # ---------------------------------------------------------- entrées
+    def add_joy(s, j):
+        try:
+            # Android expose l'accéléromètre comme une manette : on l'ignore
+            if 'accel' in j.get_name().lower() or (ANDROID and j.get_numbuttons() == 0 and j.get_numaxes() >= 3): return
+            s.joys[j.get_instance_id()] = j
+        except Exception:
+            pass
+
+    def joy_state(s, j):
+        try:
+            ax = j.get_axis(0) if j.get_numaxes() > 0 else 0
+            ay = j.get_axis(1) if j.get_numaxes() > 1 else 0
+            if j.get_numhats() > 0:
+                hx, hy = j.get_hat(0)
+                if hx or hy: ax, ay = hx, -hy
+            b = lambda i: j.get_numbuttons() > i and j.get_button(i)
+            rt = j.get_numaxes() > 5 and j.get_axis(5) > 0.4
+            return ax, ay, bool(b(0)), bool(b(1) or b(2) or rt), bool(b(7))
+        except Exception:
+            return 0, 0, False, False, False
+
+    def read_pads(s):
+        keys = pygame.key.get_pressed()
+        K = pygame
+        s.back_t = max(0.0, getattr(s, 'back_t', 0.0) - 1 / FPS)
+        def axis(neg, pos):
+            return (1 if any(keys[k] for k in pos) else 0) - (1 if any(keys[k] for k in neg) else 0)
+        st = keys[K.K_RETURN] or keys[K.K_ESCAPE] or keys[K.K_p] or s.back_t > 0
+        if s.mode2p:
+            k1 = (axis([K.K_a], [K.K_d]), axis([K.K_w], [K.K_s]), keys[K.K_f] or keys[K.K_c], keys[K.K_g] or keys[K.K_v], st)
+            k2 = (axis([K.K_LEFT], [K.K_RIGHT]), axis([K.K_UP], [K.K_DOWN]), keys[K.K_PERIOD] or keys[K.K_KP1],
+                  keys[K.K_SLASH] or keys[K.K_KP2], False)
+        else:
+            k1 = (axis([K.K_LEFT, K.K_a], [K.K_RIGHT, K.K_d]), axis([K.K_UP, K.K_w], [K.K_DOWN, K.K_s]),
+                  keys[K.K_z] or keys[K.K_j] or keys[K.K_c], keys[K.K_x] or keys[K.K_k] or keys[K.K_SPACE], st)
+            k2 = (0, 0, False, False, False)
+        src = [list(k1), list(k2)]
+        js = list(s.joys.values())
+        for i, j in enumerate(js[:2]):
+            ax, ay, a, b, stt = s.joy_state(j)
+            tgt = src[i if s.mode2p else 0]
+            if abs(ax) > 0.25 or abs(ay) > 0.25: tgt[0], tgt[1] = ax, ay
+            tgt[2] = tgt[2] or a
+            tgt[3] = tgt[3] or b
+            tgt[4] = tgt[4] or stt
+        if s.touch_on:
+            tx, ty, ta, tb, tp = s.touch_state()
+            t = src[0]
+            if tx or ty: t[0], t[1] = tx, ty
+            t[2] = t[2] or ta
+            t[3] = t[3] or tb
+            t[4] = t[4] or tp
+        for i in (0, 1):
+            x, y, a, b, stt = src[i]
+            m = math.hypot(x, y)
+            if m > 1: x, y = x / m, y / m
+            s.pads[i].set(x, y, bool(a), bool(b), bool(stt))
+
+    # tactile ---------------------------------------------------
+    def tpos(s, e):
+        return e.x * s.sw, e.y * SH
+
+    def touch_btns(s):
+        sw = s.sw
+        return {'b': (sw - 34, SH - 58, 22), 'a': (sw - 82, SH - 30, 19), 'pause': (sw - 50, 14, 11)}
+
+    def touch_event(s, e):
+        x, y = s.tpos(e)
+        if e.type == pygame.FINGERDOWN:
+            s.touch_on = True
+            role = None
+            for k, (bx, by, r) in s.touch_btns().items():
+                if math.hypot(x - bx, y - by) < r + 9: role = k
+            if role is None:
+                role = 'stick' if x < s.sw * 0.5 else ('b' if x > s.sw - 60 else 'a')
+            s.touch[e.finger_id] = [role, x, y, x, y]
+        elif e.type == pygame.FINGERMOTION and e.finger_id in s.touch:
+            s.touch[e.finger_id][3:5] = [x, y]
+        elif e.type == pygame.FINGERUP:
+            s.touch.pop(e.finger_id, None)
+
+    def touch_state(s):
+        x = y = 0.0
+        a = b = p = False
+        for role, ox, oy, cx, cy in s.touch.values():
+            if role == 'stick':
+                dx, dy = (cx - ox) / 20, (cy - oy) / 20
+                m = math.hypot(dx, dy)
+                if m > 1: dx, dy = dx / m, dy / m
+                x, y = dx, dy
+            elif role == 'a': a = True
+            elif role == 'b': b = True
+            elif role == 'pause': p = True
+        return x, y, a, b, p
+
+    def draw_touch(s, surf):
+        if not s.touch_on: return
+        ov = pygame.Surface((s.sw, SH), pygame.SRCALPHA)
+        held = {t[0] for t in s.touch.values()}
+        lab = {'a': 'PASSE' if s.cfg['lang'] == 'fr' else 'PASS', 'b': 'TIR' if s.cfg['lang'] == 'fr' else 'SHOOT', 'pause': 'II'}
+        for k, (bx, by, r) in s.touch_btns().items():
+            pygame.draw.circle(ov, (255, 255, 255, 120 if k in held else 55), (int(bx), int(by)), r)
+            pygame.draw.circle(ov, (255, 255, 255, 150), (int(bx), int(by)), r, 1)
+        for t in s.touch.values():
+            if t[0] == 'stick':
+                pygame.draw.circle(ov, (255, 255, 255, 50), (int(t[1]), int(t[2])), 22)
+                pygame.draw.circle(ov, (255, 255, 255, 130), (int(t[3]), int(t[4])), 9)
+        surf.blit(ov, (0, 0))
+        for k, (bx, by, r) in s.touch_btns().items():
+            s.text(surf, lab[k], s.font_s, (bx, by), (20, 20, 30), center=True)
+
+    # ---------------------------------------------------------- boucle
+    def present(s):
+        if s.headless: return
+        pygame.transform.scale(s.surf, s.screen.get_size(), s.screen)
+        pygame.display.flip()
+
+    def run(s):
+        acc = 0.0
+        while True:
+            dt = min(0.1, s.clock.tick(FPS) / 1000)
+            evs = []
+            for e in pygame.event.get():
+                if e.type == pygame.KEYDOWN and e.key == getattr(pygame, 'K_AC_BACK', -1):
+                    e = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0, unicode='', scancode=0)
+                    s.back_t = 0.25
+                if e.type == pygame.QUIT:
+                    save_cfg(s.cfg)
+                    pygame.quit()
+                    return
+                if e.type in (pygame.VIDEORESIZE, getattr(pygame, 'WINDOWSIZECHANGED', -1)):
+                    s.resize()
+                elif e.type == pygame.KEYDOWN and e.key == pygame.K_F11 and not ANDROID:
+                    s.fullscreen = not s.fullscreen
+                    s.make_window()
+                elif e.type == getattr(pygame, 'JOYDEVICEADDED', -1):
+                    s.add_joy(pygame.joystick.Joystick(e.device_index))
+                elif e.type == getattr(pygame, 'JOYDEVICEREMOVED', -1):
+                    s.joys.pop(e.instance_id, None)
+                elif e.type in (pygame.FINGERDOWN, pygame.FINGERUP, pygame.FINGERMOTION):
+                    s.touch_event(e)
+                    if e.type == pygame.FINGERDOWN: s.touch_on = True
+                evs.append(e)
+            s.read_pads()
+            s.scene.events(evs)
+            acc += dt
+            n = 0
+            while acc >= 1 / FPS and n < 4:
+                s.scene.update(1 / FPS)
+                acc -= 1 / FPS
+                n += 1
+            if n == 4: acc = 0.0
+            s.scene.draw(s.surf)
+            s.present()
+
+
+# ---------------------------------------------------------- menus
+class Menu:
+    """Liste d'items ; chaque item : (clé, libellé, valeur affichée ou None)."""
+    def __init__(s, app):
+        s.app = app
+        s.sel = 0
+        s.t = 0.0
+        s.rects = []
+
+    def items(s): return []
+    def act(s, k, d): pass
+    def back(s): pass
+
+    def events(s, evs):
+        app = s.app
+        it = s.items()
+        for e in evs:
+            d = None
+            if e.type == pygame.KEYDOWN:
+                if e.key in (pygame.K_UP, pygame.K_w): s.sel = (s.sel - 1) % len(it); app.audio.play('blip')
+                elif e.key in (pygame.K_DOWN, pygame.K_s): s.sel = (s.sel + 1) % len(it); app.audio.play('blip')
+                elif e.key in (pygame.K_LEFT, pygame.K_a): d = -1
+                elif e.key in (pygame.K_RIGHT, pygame.K_d): d = 1
+                elif e.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_z, pygame.K_j, pygame.K_KP_ENTER): d = 0
+                elif e.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE): s.back()
+            elif e.type == pygame.JOYHATMOTION:
+                hx, hy = e.value
+                if hy: s.sel = (s.sel - hy) % len(it); app.audio.play('blip')
+                elif hx: d = hx
+            elif e.type == pygame.JOYAXISMOTION and e.axis in (0, 1):
+                key = (e.instance_id, e.axis)
+                prev = getattr(s, '_ax', {}).get(key, 0)
+                cur = 0 if abs(e.value) < 0.6 else (1 if e.value > 0 else -1)
+                s._ax = getattr(s, '_ax', {})
+                s._ax[key] = cur
+                if cur and cur != prev:
+                    if e.axis == 1: s.sel = (s.sel + cur) % len(it); app.audio.play('blip')
+                    else: d = cur
+            elif e.type == pygame.JOYBUTTONDOWN:
+                if e.button == 0: d = 0
+                elif e.button == 1: s.back()
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and not getattr(e, 'touch', False):
+                d = s.click(*s.mpos(e.pos))
+            elif e.type == pygame.FINGERDOWN:
+                d = s.click(e.x * app.sw, e.y * SH)
+            if d is not None and it:
+                k = it[s.sel][0]
+                s.act(k, d)
+
+    def mpos(s, pos):
+        W, H = s.app.screen.get_size()
+        return pos[0] * s.app.sw / W, pos[1] * SH / H
+
+    def click(s, x, y):
+        for i, r in enumerate(s.rects):
+            if r.collidepoint(x, y):
+                s.sel = i
+                if x < r.x + r.w * 0.28 and s.items()[i][2] is not None: return -1
+                return 1 if s.items()[i][2] is not None else 0
+        return None
+
+    def update(s, dt): s.t += dt
+
+    def draw_list(s, surf, y0, gap=16, w=230):
+        app = s.app
+        s.rects = []
+        for i, (k, lab, val) in enumerate(s.items()):
+            y = y0 + i * gap
+            r = pygame.Rect(app.sw / 2 - w / 2, y - 7, w, gap - 2)
+            s.rects.append(r)
+            on = i == s.sel
+            if on:
+                pygame.draw.rect(surf, (20, 30, 60), r)
+                pygame.draw.rect(surf, (255, 220, 40), r, 1)
+            col = (255, 230, 90) if on else (225, 230, 245)
+            if val is None:
+                app.text(surf, lab, app.font_m, (app.sw / 2, y), col, center=True, shadow=True)
+            else:
+                app.text(surf, lab, app.font_s, (r.x + 6, y - 4), col, shadow=True)
+                app.text(surf, '< %s >' % val if on else val, app.font_s, (r.right - 6, y - 4), col, right=True, shadow=True)
+
+    def backdrop(s, surf):
+        app = s.app
+        v = View(s.t * 0.12, CX + math.sin(s.t * 0.2) * 20, RL / 2 + math.cos(s.t * 0.15) * 80, app.sw)
+        app.draw_floor(surf, v)
+        app.draw_walls(surf, v)
+        for e in (0, 1):
+            app.draw_net(surf, v, e)
+        dark = pygame.Surface((app.sw, SH), pygame.SRCALPHA)
+        dark.fill((8, 10, 24, 120))
+        surf.blit(dark, (0, 0))
+
+
+class Title(Menu):
+    def __init__(s, app):
+        super().__init__(app)
+        app.audio.play_music('menu')
+        if getattr(app, '_logo', None) is not None:
+            app._logo = None
+            app.set_rink(None)
+
+    def items(s):
+        tr = s.app.tr
+        return [('p1', tr('play1'), None), ('p2', tr('play2'), None), ('demo', tr('demo'), None),
+                ('set', tr('settings'), None), ('quit', tr('quit'), None)]
+
+    def act(s, k, d):
+        app = s.app
+        if d != 0: return
+        app.audio.play('ok')
+        if k == 'p1': app.scene = Setup(app, 1)
+        elif k == 'p2': app.scene = Setup(app, 2)
+        elif k == 'demo': app.scene = Setup(app, 0)
+        elif k == 'set': app.scene = Settings(app, s)
+        elif k == 'quit':
+            save_cfg(app.cfg)
+            pygame.event.post(pygame.event.Event(pygame.QUIT))
+
+    def back(s): pass
+
+    def draw(s, surf):
+        app = s.app
+        s.backdrop(surf)
+        y = 40 + math.sin(s.t * 2) * 2
+        app.text(surf, app.tr('title'), app.font_t, (app.sw / 2, y), (255, 214, 40), center=True, shadow=True)
+        app.text(surf, app.tr('sub'), app.font_m, (app.sw / 2, y + 26), (190, 220, 255), center=True, shadow=True)
+        s.draw_list(surf, 104, 19)
+        app.text(surf, 'v' + VERSION, app.font_s, (app.sw - 4, SH - 12), (120, 130, 160), right=True)
+
+
+class Setup(Menu):
+    def __init__(s, app, mode):
+        super().__init__(app)
+        s.mode = mode        # 1 = contre l'ordi, 2 = deux joueurs, 0 = démo
+
+    def items(s):
+        app = s.app
+        c = app.cfg
+        tr = app.tr
+        T = lambda i: '%s %s' % (TEAMS[i]['city'], TEAMS[i]['name'])
+        it = [('home', tr('home'), T(c['home'])), ('away', tr('away'), T(c['away'])),
+              ('plen', tr('plen'), tr('minutes').format(c['plen']))]
+        if s.mode == 1: it.append(('diff', tr('diff'), tr(('easy', 'normal', 'hard')[c['diff']])))
+        it += [('go', tr('start'), None), ('back', tr('back'), None)]
+        return it
+
+    def act(s, k, d):
+        app = s.app
+        c = app.cfg
+        n = len(TEAMS)
+        if k in ('home', 'away'):
+            dd = d or 1
+            o = 'away' if k == 'home' else 'home'
+            v = (c[k] + dd) % n
+            if v == c[o]: v = (v + dd) % n
+            c[k] = v
+            app.audio.play('blip')
+        elif k == 'plen':
+            opts = [1, 2, 3, 5, 10]
+            i = opts.index(c['plen']) if c['plen'] in opts else 2
+            c['plen'] = opts[(i + (d or 1)) % len(opts)]
+            app.audio.play('blip')
+        elif k == 'diff':
+            c['diff'] = (c['diff'] + (d or 1)) % 3
+            app.audio.play('blip')
+        elif k == 'go' and d == 0:
+            save_cfg(c)
+            app.audio.play('ok')
+            humans = [0, None] if s.mode == 1 else [0, 1] if s.mode == 2 else [None, None]
+            app.scene = MatchScene(app, c['home'], c['away'], humans, c['plen'], c['diff'] if s.mode == 1 else 1, demo=s.mode == 0)
+        elif k == 'back' and d == 0:
+            s.back()
+
+    def back(s):
+        save_cfg(s.app.cfg)
+        s.app.scene = Title(s.app)
+
+    def draw(s, surf):
+        app = s.app
+        s.backdrop(surf)
+        tr = app.tr
+        ttl = {1: tr('play1'), 2: tr('play2'), 0: tr('demo')}[s.mode]
+        app.text(surf, ttl, app.font_m, (app.sw / 2, 18), (255, 214, 40), center=True, shadow=True)
+        # aperçu des chandails
+        for i, k in enumerate(('home', 'away')):
+            ti = app.cfg[k]
+            kit = make_kit(TEAMS[ti], i == 1)
+            key = ('prev', ti, i)
+            img = app.spr.get(key)
+            if img is None:
+                b = skater_sprite(kit, 4, 0)
+                img = app.spr[key] = pygame.transform.scale(b, (b.get_width() * 2, b.get_height() * 2))
+            x = app.sw / 2 + (-1 if i == 0 else 1) * 80
+            surf.blit(img, (x - img.get_width() / 2, 30))
+            lab = tr('you') if (s.mode == 1 and i == 0) else tr('cpu') if s.mode != 2 else tr('p1' if i == 0 else 'p2')
+            app.text(surf, lab, app.font_s, (x, 92), (255, 255, 255), center=True, shadow=True)
+        app.text(surf, 'VS', app.font_b, (app.sw / 2, 60), (255, 255, 255), center=True, shadow=True)
+        s.draw_list(surf, 112, 17, 260)
+
+
+class Settings(Menu):
+    def __init__(s, app, parent, in_match=False):
+        super().__init__(app)
+        s.parent = parent
+        s.in_match = in_match
+
+    def items(s):
+        c = s.app.cfg
+        tr = s.app.tr
+        yn = lambda v: tr('on') if v else tr('off')
+        return [('lang', tr('lang'), 'FRANÇAIS' if c['lang'] == 'fr' else 'ENGLISH'),
+                ('music', tr('music'), yn(c['music'])), ('sfx', tr('sfx'), yn(c['sfx'])),
+                ('cam', tr('cam'), tr({'zone': 'cam_zone', 'poss': 'cam_poss', 'fixed': 'cam_fixed'}[c['cam']])),
+                ('autosw', tr('autosw'), yn(c['autosw'])), ('radar', tr('radar'), yn(c['radar'])),
+                ('back', tr('back'), None)]
+
+    def act(s, k, d):
+        app = s.app
+        c = app.cfg
+        if k == 'lang': c['lang'] = 'en' if c['lang'] == 'fr' else 'fr'
+        elif k == 'cam':
+            o = ['zone', 'poss', 'fixed']
+            c['cam'] = o[(o.index(c['cam']) + (d or 1)) % 3]
+        elif k in ('music', 'sfx', 'autosw', 'radar'):
+            c[k] = not c[k]
+            if k == 'music': app.audio.play_music('menu' if (c['music'] and not s.in_match) else None)
+        elif k == 'back' and d == 0:
+            return s.back()
+        else: return
+        app.audio.play('blip')
+
+    def back(s):
+        save_cfg(s.app.cfg)
+        s.app.scene = s.parent
+
+    def draw(s, surf):
+        app = s.app
+        if s.in_match:
+            s.parent.draw(surf, overlay=False)
+            dark = pygame.Surface((app.sw, SH), pygame.SRCALPHA)
+            dark.fill((8, 10, 24, 170))
+            surf.blit(dark, (0, 0))
+        else:
+            s.backdrop(surf)
+        app.text(surf, app.tr('settings'), app.font_m, (app.sw / 2, 20), (255, 214, 40), center=True, shadow=True)
+        s.draw_list(surf, 50, 18, 270)
+        if app.cfg['cam'] == 'zone':
+            msg = ('La caméra pivote selon la moitié de glace où est la rondelle' if app.cfg['lang'] == 'fr'
+                   else 'Camera flips with the half of the ice the puck is in')
+        elif app.cfg['cam'] == 'poss':
+            msg = ('La caméra regarde le filet que l\'équipe en possession attaque' if app.cfg['lang'] == 'fr'
+                   else 'Camera faces the net the puck carrier attacks')
+        else:
+            msg = 'Vue classique, sans pivot' if app.cfg['lang'] == 'fr' else 'Classic view, no flip'
+        app.text(surf, msg, app.font_s, (app.sw / 2, SH - 14), (180, 200, 235), center=True, shadow=True)
+
+
+class MatchScene:
+    def __init__(s, app, home, away, humans, plen, diff, demo=False):
+        s.app = app
+        app.mode2p = humans == [0, 1]
+        app.set_rink(home)
+        app._logo = home
+        app.audio.play_music(None)
+        s.m = Match(app, home, away, humans, plen, diff, demo)
+        s.paused = False
+        s.psel = 0
+        s.prects = []
+        s.t = 0.0
+        app.audio.play('organ', 0.8)
+
+    def pause_items(s):
+        tr = s.app.tr
+        return [('resume', tr('resume')), ('set', tr('settings')), ('quit', tr('quitm'))]
+
+    def events(s, evs):
+        app = s.app
+        m = s.m
+        pressed_start = any(p.est for p in app.pads)
+        if s.paused:
+            it = s.pause_items()
+            d = None
+            for e in evs:
+                if e.type == pygame.KEYDOWN:
+                    if e.key in (pygame.K_UP, pygame.K_w): s.psel = (s.psel - 1) % len(it)
+                    elif e.key in (pygame.K_DOWN, pygame.K_s): s.psel = (s.psel + 1) % len(it)
+                    elif e.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_z, pygame.K_j): d = s.psel
+                    elif e.key == pygame.K_ESCAPE: d = 0
+                elif e.type == pygame.JOYHATMOTION and e.value[1]: s.psel = (s.psel - e.value[1]) % len(it)
+                elif e.type == pygame.JOYBUTTONDOWN:
+                    if e.button == 0: d = s.psel
+                    elif e.button in (1, 7): d = 0
+                elif (e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and not getattr(e, 'touch', False)) or e.type == pygame.FINGERDOWN:
+                    if e.type == pygame.FINGERDOWN: x, y = e.x * app.sw, e.y * SH
+                    else:
+                        W, H = app.screen.get_size()
+                        x, y = e.pos[0] * app.sw / W, e.pos[1] * SH / H
+                    for i, r in enumerate(s.prects):
+                        if r.collidepoint(x, y): d = i
+            for p in app.pads: p.consume()
+            if d is not None:
+                k = it[d][0]
+                app.audio.play('ok')
+                if k == 'resume': s.paused = False
+                elif k == 'set': app.scene = Settings(app, s, in_match=True)
+                elif k == 'quit': app.scene = Title(app)
+            return
+        if m.state in ('pend', 'over'):
+            go = any(p.ea or p.eb or p.est for p in app.pads) or any(
+                e.type in (pygame.KEYDOWN, pygame.JOYBUTTONDOWN, pygame.FINGERDOWN) or
+                (e.type == pygame.MOUSEBUTTONDOWN and not getattr(e, 'touch', False)) for e in evs)
+            if m.demo and m.st > 5: go = True
+            if go and m.st > 1.2:
+                for p in app.pads: p.consume()
+                if m.state == 'pend': m.next_period()
+                else: app.scene = Title(app)
+            return
+        if pressed_start and not m.demo:
+            s.paused = True
+            s.psel = 0
+            for p in app.pads: p.consume()
+        elif pressed_start and m.demo:
+            app.scene = Title(app)
+
+    def update(s, dt):
+        s.t += dt
+        if not s.paused: s.m.step(dt)
+
+    def draw(s, surf, overlay=True):
+        app = s.app
+        m = s.m
+        m.render(surf)
+        if overlay and not s.paused and m.state not in ('pend', 'over'): app.draw_touch(surf)
+        if not overlay: return
+        if s.paused:
+            dark = pygame.Surface((app.sw, SH), pygame.SRCALPHA)
+            dark.fill((8, 10, 24, 170))
+            surf.blit(dark, (0, 0))
+            app.text(surf, app.tr('pause'), app.font_b, (app.sw / 2, 34), (255, 214, 40), center=True, shadow=True)
+            s.prects = []
+            for i, (k, lab) in enumerate(s.pause_items()):
+                y = 74 + i * 20
+                r = pygame.Rect(app.sw / 2 - 90, y - 8, 180, 17)
+                s.prects.append(r)
+                if i == s.psel:
+                    pygame.draw.rect(surf, (20, 30, 60), r)
+                    pygame.draw.rect(surf, (255, 220, 40), r, 1)
+                app.text(surf, lab, app.font_m, (app.sw / 2, y), (255, 230, 90) if i == s.psel else (225, 230, 245), center=True, shadow=True)
+            for i, line in enumerate(app.tr('help')):
+                app.text(surf, line, app.font_s, (app.sw / 2, 142 + i * 12), (190, 205, 235), center=True, shadow=True)
+        elif m.state in ('pend', 'over'):
+            s.draw_summary(surf)
+
+    def draw_summary(s, surf):
+        app = s.app
+        m = s.m
+        tr = app.tr
+        dark = pygame.Surface((app.sw, SH), pygame.SRCALPHA)
+        dark.fill((8, 10, 24, 185))
+        surf.blit(dark, (0, 0))
+        if m.state == 'pend':
+            ttl = tr('endp').format(tr('ordinal')(m.period)) if m.period <= 3 else tr('endot')
+        else:
+            if m.score[0] == m.score[1]: ttl = tr('tie')
+            else: ttl = tr('finalot') if m.period > 3 else tr('final')
+        app.text(surf, ttl, app.font_m, (app.sw / 2, 16), (255, 214, 40), center=True, shadow=True)
+        cx = app.sw / 2
+        for i in (0, 1):
+            T = TEAMS[m.ti[i]]
+            x = cx + (-1 if i == 0 else 1) * 70
+            pygame.draw.rect(surf, m.kits[i]['j'], (x - 30, 30, 60, 4))
+            app.text(surf, T['city'].upper(), app.font_s, (x, 42), (230, 235, 250), center=True, shadow=True)
+            app.text(surf, T['name'].upper(), app.font_s, (x, 53), (230, 235, 250), center=True, shadow=True)
+            app.text(surf, str(m.score[i]), app.font_b, (x, 76), (255, 255, 255), center=True, shadow=True)
+            app.text(surf, '%s %d' % (tr('shots'), m.sog[i]), app.font_s, (x, 98), (190, 210, 240), center=True, shadow=True)
+            app.text(surf, '%s %d' % (tr('hits'), m.hitc[i]), app.font_s, (x, 110), (190, 210, 240), center=True, shadow=True)
+        if m.state == 'over' and m.result:
+            app.text(surf, tr('stars'), app.font_m, (cx, 132), (255, 214, 40), center=True, shadow=True)
+            for k, p in enumerate(m.result):
+                st = '*' * (k + 1)
+                info = ('%d B, %d P' % (p.g, p.a)) if not p.goalie else tr('saves').format(p.saves)
+                if app.cfg['lang'] == 'en' and not p.goalie: info = '%d G, %d A' % (p.g, p.a)
+                line = '%s  %s #%d %s — %s' % (st, TEAMS[m.ti[p.team]]['ab'], p.num, p.name, info)
+                app.text(surf, line, app.font_s, (cx, 150 + k * 13), (235, 240, 255), center=True, shadow=True)
+        if m.st > 1.2 and int(s.t * 2) % 2:
+            app.text(surf, tr('press'), app.font_s, (cx, SH - 12), (255, 255, 255), center=True, shadow=True)
+
+
+def make_logo(size=512):
+    """Icône : rondelle et bâtons croisés sur fond de glace, dessinée en pixel art 64x64 puis agrandie."""
+    S = pygame.Surface((64, 64), pygame.SRCALPHA)
+    pygame.draw.rect(S, (24, 40, 92), (0, 0, 64, 64), border_radius=12)
+    pygame.draw.rect(S, (226, 238, 248), (4, 4, 56, 56), border_radius=9)
+    pygame.draw.rect(S, (40, 80, 200), (4, 18, 56, 3))
+    pygame.draw.rect(S, (206, 40, 48), (4, 31, 56, 3))
+    pygame.draw.circle(S, (206, 40, 48), (32, 32), 13, 1)
+    for sg in (-1, 1):
+        a = (32 - sg * 20, 8)
+        b = (32 + sg * 10, 46)
+        pygame.draw.line(S, (16, 16, 26), a, b, 5)
+        pygame.draw.line(S, (150, 100, 56), a, b, 3)
+        pygame.draw.line(S, (16, 16, 26), b, (b[0] + sg * 9, 47), 5)
+        pygame.draw.line(S, (30, 30, 36), b, (b[0] + sg * 9, 47), 3)
+    pygame.draw.ellipse(S, (16, 16, 22), (22, 44, 20, 9))
+    pygame.draw.ellipse(S, (60, 60, 70), (24, 45, 16, 4))
+    pygame.draw.rect(S, (255, 214, 40), (8, 54, 48, 3))
+    return pygame.transform.scale(S, (size, size))
+
+
+def main():
+    try:
+        _main()
+    except Exception:
+        import traceback
+        try:
+            with open(os.path.join(data_dir(), 'plantage.txt'), 'w', encoding='utf-8') as f:
+                traceback.print_exc(file=f)
+        except Exception:
+            pass
+        raise
+
+
+def _main():
+    app = App()
+    for i in range(pygame.joystick.get_count()):
+        app.add_joy(pygame.joystick.Joystick(i))
+    app.run()
+
+
+if __name__ == '__main__':
+    main()
