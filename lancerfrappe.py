@@ -2,25 +2,26 @@
 # -*- coding: utf-8 -*-
 """LANCER FRAPPÉ — hockey 16-bit à la NHL 94.
 
-La caméra (style « mode 7 » de la Super Nintendo) pivote de 180° selon la moitié de la
-patinoire où se trouve la rondelle : on regarde toujours vers le filet de la zone, donc la
-ligne de tir est toujours devant soi.
+La caméra (style « mode 7 » de la Super Nintendo) pivote de 180° quand la rondelle franchit une
+ligne bleue : en zone d'attaque, on regarde toujours vers le filet, donc la ligne de tir est
+toujours devant soi.
 
 Un seul fichier, pygame ou pygame-ce. Tout le pixel art et tous les sons sont générés par le code.
 Contrôles :
-  Clavier  : flèches ou WASD = patiner ; Z / J / C = passe (changer de joueur en défense) ;
-             X / K / Espace = tir (tenir pour un lancer frappé ; mise en échec en défense) ;
-             Entrée / Échap = pause ; F11 = plein écran
-  2 joueurs: J1 = WASD + F (passe) G (tir) ; J2 = flèches + . (passe) / (tir) ; ou deux manettes
-  Manette  : stick gauche / croix = patiner ; A = passe ; X ou B ou gâchette droite = tir ; Start = pause
-  Tactile  : stick flottant à gauche ; boutons PASSE et TIR à droite ; II = pause
+  Sans la rondelle, Passe = poke check et Tir = plaquage.
+  Clavier  : flèches ou WASD = patiner ; Z / J = passe ; X / K / Espace = tir (tenir pour un lancer frappé) ;
+             C / L / Maj gauche = changer de joueur ; Entrée / Échap = pause ; F11 = plein écran
+  2 joueurs: J1 = WASD + F (passe) G (tir) R (changer) ; J2 = flèches + . (passe) / (tir) , (changer)
+  Manette  : stick gauche / croix = patiner ; A = passe ; X, B ou gâchette droite = tir ;
+             Y, LB, RB ou gâchette gauche = changer de joueur ; Start = pause
+  Tactile  : stick flottant à gauche ; boutons PASSE/POKE, TIR/PLAQUE et CHANGE à droite ; II = pause
 """
 import os, sys, math, random, json, array
 
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame
 
-VERSION = '0.1'
+VERSION = '0.2'
 ANDROID = ('ANDROID_ARGUMENT' in os.environ or 'ANDROID_PRIVATE' in os.environ
            or hasattr(sys, 'getandroidapilevel'))
 
@@ -85,8 +86,8 @@ TXT = {
         endp='FIN DE LA {} PÉRIODE', endot='FIN DE LA PROLONGATION', press='APPUIE POUR CONTINUER', stars='LES TROIS ÉTOILES',
         final='FINAL', finalot='FINAL (PROL.)', tie='MATCH NUL', ot='PROL.', minutes='{} MIN', you='TOI', cpu='ORDI',
         p1='J1', p2='J2', ast='Passes : {}', goalby='{}  ({})', saves='{} arrêts', ctrl='CONTRÔLES',
-        help=['Patiner : flèches / WASD / stick', 'Passe : Z ou J ou A  (en défense : changer de joueur)',
-              'Tir : X ou K ou Espace ou X (manette) — tenir pour frapper', 'En défense, Tir = mise en échec',
+        help=['Patiner : flèches / WASD / stick', 'Passe : Z / J / A    Tir : X / K / Espace / X-B (tenir = frappé)',
+              'Sans la rondelle : Passe = poke check, Tir = plaquage', 'Changer de joueur : C / L / Maj / Y-LB-RB',
               'Tenir Tir pendant une passe = tir sur réception', 'Pause : Entrée / Échap / Start'],
         ordinal=lambda n: '1RE' if n == 1 else '%dE' % n, per=lambda n: '%de' % n if n > 1 else '1re'),
     'en': dict(
@@ -99,8 +100,8 @@ TXT = {
         endp='END OF {} PERIOD', endot='END OF OVERTIME', press='PRESS TO CONTINUE', stars='THREE STARS',
         final='FINAL', finalot='FINAL (OT)', tie='TIE GAME', ot='OT', minutes='{} MIN', you='YOU', cpu='CPU',
         p1='P1', p2='P2', ast='Assists: {}', goalby='{}  ({})', saves='{} saves', ctrl='CONTROLS',
-        help=['Skate: arrows / WASD / stick', 'Pass: Z or J or A  (on defense: switch player)',
-              'Shoot: X or K or Space or X (pad) — hold for a slapshot', 'On defense, Shoot = body check',
+        help=['Skate: arrows / WASD / stick', 'Pass: Z / J / A    Shoot: X / K / Space / X-B (hold = slapshot)',
+              'Without the puck: Pass = poke check, Shoot = body check', 'Switch player: C / L / Shift / Y-LB-RB',
               'Hold Shoot during a pass = one-timer', 'Pause: Enter / Esc / Start'],
         ordinal=lambda n: {1: '1ST', 2: '2ND', 3: '3RD'}.get(n, '%dTH' % n), per=lambda n: {1: '1st', 2: '2nd', 3: '3rd'}.get(n, '%dth' % n)),
 }
@@ -667,10 +668,12 @@ BANDS = make_bands()
 class Pad:
     def __init__(s):
         s.x = s.y = 0.0
-        s.a = s.b = s.st = False
-        s.ea = s.eb = s.ebu = s.est = False   # fronts mémorisés jusqu'à consommation
+        s.a = s.b = s.c = s.st = False
+        s.ea = s.eb = s.ebu = s.ec = s.est = False   # fronts mémorisés jusqu'à consommation
 
-    def set(s, x, y, a, b, st):
+    def set(s, x, y, a, b, st, c=False):
+        if c and not s.c: s.ec = True
+        s.c = c
         if a and not s.a: s.ea = True
         if b and not s.b: s.eb = True
         if s.b and not b: s.ebu = True
@@ -678,7 +681,7 @@ class Pad:
         s.x, s.y, s.a, s.b, s.st = x, y, a, b, st
 
     def consume(s):
-        s.ea = s.eb = s.ebu = s.est = False
+        s.ea = s.eb = s.ebu = s.ec = s.est = False
 
 
 # ============================================================== JOUEURS / RONDELLE
@@ -692,6 +695,9 @@ class Player:
         s.face = 0.0
         s.spd = spd
         s.stun = s.check_t = s.check_cd = s.nopick = 0.0
+        s.poke_t = s.poke_cd = 0.0
+        s.poke_hit = False
+        s.pdx = s.pdy = 0.0
         s.anim = 0.0
         s.charge = -1.0
         s.recv_t = 9.0
@@ -925,14 +931,18 @@ class Match:
         pk = s.puck
         wx, wy, mag = s.input_world(t, pd)
         o = pk.owner
+        if pd.ec:                       # changer de joueur : le plus près de la rondelle (sinon le suivant)
+            qs = sorted((q for q in s.team[t] if not q.goalie and q.stun <= 0.3),
+                        key=lambda q: (q.x - pk.x) ** 2 + (q.y - pk.y) ** 2)
+            q = next((q for q in qs if q is not p), None)
+            if q is not None:
+                p.charge = -1.0
+                s.ctrl[t] = p = q
+                s.app.audio.play('blip', 0.5)
         if pd.ea:
             if o is p: s.do_pass(p, wx, wy)
             elif o is not None and o.team == t: s.do_pass(o, 0, 0, target=p)     # appel de passe
-            else:
-                q = s.nearest(t, pk.x, pk.y)
-                if q is not None and q is not p:
-                    s.ctrl[t] = p = q
-                    s.app.audio.play('blip', 0.5)
+            else: s.start_poke(p, wx, wy, mag)
         if pk.owner is p:
             if pd.b:
                 p.charge = 0.0 if p.charge < 0 else min(1.0, p.charge + dt / 0.7)
@@ -973,6 +983,43 @@ class Match:
         if d < 1.5: sp = 0
         s.steer(p, dx * sp, dy * sp, dt)
 
+    def start_poke(s, p, dx, dy, mag=1.0):
+        """Poke check : coup de bâton allongé vers la rondelle."""
+        if p.poke_cd > 0 or p.stun > 0 or p.check_t > 0: return
+        pk = s.puck
+        tx, ty, d = norm(pk.x - p.x, pk.y - p.y)
+        if d < 26 or not mag:           # rondelle proche : le bâton va vers elle
+            dx, dy = tx, ty
+        dx, dy, _ = norm(dx, dy)
+        if dx == 0 and dy == 0: dx, dy = math.cos(p.face), math.sin(p.face)
+        p.face = math.atan2(dy, dx)
+        p.pdx, p.pdy = dx, dy
+        p.poke_t = 0.24
+        p.poke_cd = 0.55
+        p.poke_hit = False
+        p.vx += dx * 22
+        p.vy += dy * 22
+        s.app.audio.play('stick', 0.6)
+
+    def update_poke(s, p, dt):
+        p.poke_t -= dt
+        if p.poke_hit: return
+        pk = s.puck
+        p.face = math.atan2(p.pdy, p.pdx)
+        bx, by = s.blade(p, 13)
+        if (bx - pk.x) ** 2 + (by - pk.y) ** 2 > 7 ** 2 or pk.z > 5: return
+        o = pk.owner
+        if o is not None and o.team != p.team:
+            p.poke_hit = True
+            if random.random() < 0.72 * s.dfac(p.team, 'steal'):
+                s.loose(o, p.pdx * 85 + o.vx * 0.3 + random.uniform(-25, 25), p.pdy * 85 + o.vy * 0.3 + random.uniform(-25, 25))
+                o.nopick = 0.6
+                pk.last = p
+                s.app.audio.play('stick')
+        elif o is None and p.nopick <= 0 and math.hypot(pk.vx, pk.vy) < 260:
+            p.poke_hit = True
+            s.gain(p)
+
     def start_check(s, p, dx, dy):
         dx, dy, _ = norm(dx, dy)
         if dx == 0 and dy == 0: dx, dy = math.cos(p.face), math.sin(p.face)
@@ -1003,6 +1050,10 @@ class Match:
             if p.stun > 0:
                 p.vx *= max(0.0, 1 - 2.6 * dt)
                 p.vy *= max(0.0, 1 - 2.6 * dt)
+            if p.poke_cd > 0: p.poke_cd -= dt
+            if p.poke_t > 0:
+                if live and p.stun <= 0: s.update_poke(p, dt)
+                else: p.poke_t = 0.0
             if p.check_t > 0:
                 p.check_t -= dt
                 if live:
@@ -1015,7 +1066,7 @@ class Match:
             p.x += p.vx * dt
             p.y += p.vy * dt
             sp = math.hypot(p.vx, p.vy)
-            if p.stun <= 0:
+            if p.stun <= 0 and p.poke_t <= 0:
                 if sp > 12 and not p.goalie:
                     a = math.atan2(p.vy, p.vx)
                     rate = 7.0 if pk.owner is p else 11.0
@@ -1119,7 +1170,7 @@ class Match:
         bx, by = s.blade(o, 7)
         pk = s.puck
         if (bx - pk.x) ** 2 + (by - pk.y) ** 2 > 9 ** 2 and (o.x - pk.x) ** 2 + (o.y - pk.y) ** 2 > 8 ** 2: return
-        if random.random() < 1.1 * s.dfac(o.team, 'steal') * dt:
+        if random.random() < 0.6 * s.dfac(o.team, 'steal') * dt:
             s.app.audio.play('stick')
             if random.random() < 0.5:
                 pk.owner = None
@@ -1332,7 +1383,7 @@ class Match:
             pk.rolled.add(g)
             shot = pk.shot
             if shot:
-                pr = 0.80 * TEAMS[s.ti[g.team]]['gk'] * s.dfac(g.team, 'goalie')
+                pr = 0.74 * TEAMS[s.ti[g.team]]['gk'] * s.dfac(g.team, 'goalie')
                 pr -= max(0, sp - 250) / 1000
                 if shot['onet']: pr -= 0.14
                 if s.time - s.last_save < 1.1: pr -= 0.2
@@ -1523,6 +1574,8 @@ class Match:
                 if d < 17 and p.check_cd <= 0 and random.random() < 0.22 * s.dfac(t, 'aggr') * dt and (o.x - p.x) * math.cos(p.face) + (o.y - p.y) * math.sin(p.face) > 0:
                     s.start_check(p, o.x - p.x, o.y - p.y)
                     return
+                if d < 18 and p.poke_cd <= 0 and random.random() < 0.35 * s.dfac(t, 'aggr') * dt:
+                    s.start_poke(p, 0, 0, 0)
             else:
                 tx, ty = pk.x + pk.vx * 0.15, pk.y + pk.vy * 0.15
             s.goto(p, tx, ty, 1.0, dt)
@@ -1645,8 +1698,9 @@ class Match:
         px_, py_ = (o.x, o.y) if o is not None else (pk.x, pk.y)
         tgt = s.cam_tgt
         if mode == 'zone':
-            if py_ < RL / 2 - 18: tgt = 0.0
-            elif py_ > RL / 2 + 18: tgt = math.pi
+            # pivote seulement quand la rondelle franchit une ligne bleue (entrée de zone)
+            if py_ < BL_TOP - 2: tgt = 0.0
+            elif py_ > BL_BOT + 2: tgt = math.pi
         elif mode == 'poss':
             w = o or pk.last
             if w is not None: tgt = 0.0 if s.attack_end[w.team] == 0 else math.pi
@@ -1722,11 +1776,12 @@ class Match:
             img = app.sprite(('s', p.team, p.idx if d in (0, 1, 7) else -1, d, frame, q), lambda: s.skater_img(kit, d, frame, p.num), q)
         # bâton
         stick_front = sy > -0.2
+        sk = 13.0 if p.poke_t > 0 else 9.0
         if p.stun <= 0 and not p.goalie:
-            if not stick_front: s.draw_stick(surf, v, p, sc)
+            if not stick_front: s.draw_stick(surf, v, p, sc, k=sk)
         surf.blit(img, (int(x - img.get_width() / 2), int(y - img.get_height() + 2 * sc / S_MID)))
         if p.stun <= 0:
-            if not p.goalie and stick_front: s.draw_stick(surf, v, p, sc)
+            if not p.goalie and stick_front: s.draw_stick(surf, v, p, sc, k=sk)
             if p.goalie:
                 s.draw_stick(surf, v, p, sc, k=7, hz=3)
         # repère du joueur contrôlé
@@ -2065,9 +2120,10 @@ class App:
                 if hx or hy: ax, ay = hx, -hy
             b = lambda i: j.get_numbuttons() > i and j.get_button(i)
             rt = j.get_numaxes() > 5 and j.get_axis(5) > 0.4
-            return ax, ay, bool(b(0)), bool(b(1) or b(2) or rt), bool(b(7))
+            lt = j.get_numaxes() > 4 and j.get_axis(4) > 0.4
+            return ax, ay, bool(b(0)), bool(b(1) or b(2) or rt), bool(b(7)), bool(b(3) or b(4) or b(5) or lt)
         except Exception:
-            return 0, 0, False, False, False
+            return 0, 0, False, False, False, False
 
     def read_pads(s):
         keys = pygame.key.get_pressed()
@@ -2077,34 +2133,37 @@ class App:
             return (1 if any(keys[k] for k in pos) else 0) - (1 if any(keys[k] for k in neg) else 0)
         st = keys[K.K_RETURN] or keys[K.K_ESCAPE] or keys[K.K_p] or s.back_t > 0
         if s.mode2p:
-            k1 = (axis([K.K_a], [K.K_d]), axis([K.K_w], [K.K_s]), keys[K.K_f] or keys[K.K_c], keys[K.K_g] or keys[K.K_v], st)
+            k1 = (axis([K.K_a], [K.K_d]), axis([K.K_w], [K.K_s]), keys[K.K_f], keys[K.K_g], st, keys[K.K_r])
             k2 = (axis([K.K_LEFT], [K.K_RIGHT]), axis([K.K_UP], [K.K_DOWN]), keys[K.K_PERIOD] or keys[K.K_KP1],
-                  keys[K.K_SLASH] or keys[K.K_KP2], False)
+                  keys[K.K_SLASH] or keys[K.K_KP2], False, keys[K.K_COMMA] or keys[K.K_KP3])
         else:
             k1 = (axis([K.K_LEFT, K.K_a], [K.K_RIGHT, K.K_d]), axis([K.K_UP, K.K_w], [K.K_DOWN, K.K_s]),
-                  keys[K.K_z] or keys[K.K_j] or keys[K.K_c], keys[K.K_x] or keys[K.K_k] or keys[K.K_SPACE], st)
-            k2 = (0, 0, False, False, False)
+                  keys[K.K_z] or keys[K.K_j], keys[K.K_x] or keys[K.K_k] or keys[K.K_SPACE], st,
+                  keys[K.K_c] or keys[K.K_l] or keys[K.K_LSHIFT])
+            k2 = (0, 0, False, False, False, False)
         src = [list(k1), list(k2)]
         js = list(s.joys.values())
         for i, j in enumerate(js[:2]):
-            ax, ay, a, b, stt = s.joy_state(j)
+            ax, ay, a, b, stt, c = s.joy_state(j)
             tgt = src[i if s.mode2p else 0]
             if abs(ax) > 0.25 or abs(ay) > 0.25: tgt[0], tgt[1] = ax, ay
             tgt[2] = tgt[2] or a
             tgt[3] = tgt[3] or b
             tgt[4] = tgt[4] or stt
+            tgt[5] = tgt[5] or c
         if s.touch_on:
-            tx, ty, ta, tb, tp = s.touch_state()
+            tx, ty, ta, tb, tp, tc = s.touch_state()
             t = src[0]
             if tx or ty: t[0], t[1] = tx, ty
             t[2] = t[2] or ta
             t[3] = t[3] or tb
             t[4] = t[4] or tp
+            t[5] = t[5] or tc
         for i in (0, 1):
-            x, y, a, b, stt = src[i]
+            x, y, a, b, stt, c = src[i]
             m = math.hypot(x, y)
             if m > 1: x, y = x / m, y / m
-            s.pads[i].set(x, y, bool(a), bool(b), bool(stt))
+            s.pads[i].set(x, y, bool(a), bool(b), bool(stt), bool(c))
 
     # tactile ---------------------------------------------------
     def tpos(s, e):
@@ -2112,7 +2171,7 @@ class App:
 
     def touch_btns(s):
         sw = s.sw
-        return {'b': (sw - 34, SH - 58, 22), 'a': (sw - 82, SH - 30, 19), 'pause': (sw - 50, 14, 11)}
+        return {'b': (sw - 34, SH - 58, 22), 'a': (sw - 82, SH - 30, 19), 'c': (sw - 96, SH - 80, 15), 'pause': (sw - 50, 14, 11)}
 
     def touch_event(s, e):
         x, y = s.tpos(e)
@@ -2131,7 +2190,7 @@ class App:
 
     def touch_state(s):
         x = y = 0.0
-        a = b = p = False
+        a = b = p = c = False
         for role, ox, oy, cx, cy in s.touch.values():
             if role == 'stick':
                 dx, dy = (cx - ox) / 20, (cy - oy) / 20
@@ -2141,13 +2200,19 @@ class App:
             elif role == 'a': a = True
             elif role == 'b': b = True
             elif role == 'pause': p = True
-        return x, y, a, b, p
+            elif role == 'c': c = True
+        return x, y, a, b, p, c
 
     def draw_touch(s, surf):
         if not s.touch_on: return
         ov = pygame.Surface((s.sw, SH), pygame.SRCALPHA)
         held = {t[0] for t in s.touch.values()}
-        lab = {'a': 'PASSE' if s.cfg['lang'] == 'fr' else 'PASS', 'b': 'TIR' if s.cfg['lang'] == 'fr' else 'SHOOT', 'pause': 'II'}
+        fr = s.cfg['lang'] == 'fr'
+        m = getattr(s.scene, 'm', None)
+        attack = m is not None and m.puck.owner is not None and m.puck.owner.team == 0
+        if attack: lab = {'a': 'PASSE' if fr else 'PASS', 'b': 'TIR' if fr else 'SHOOT'}
+        else: lab = {'a': 'POKE', 'b': 'PLAQUE' if fr else 'CHECK'}
+        lab.update(c='CHANGE' if fr else 'SWITCH', pause='II')
         for k, (bx, by, r) in s.touch_btns().items():
             pygame.draw.circle(ov, (255, 255, 255, 120 if k in held else 55), (int(bx), int(by)), r)
             pygame.draw.circle(ov, (255, 255, 255, 150), (int(bx), int(by)), r, 1)
@@ -2451,8 +2516,8 @@ class Settings(Menu):
         app.text(surf, app.tr('settings'), app.font_m, (app.sw / 2, 20), (255, 214, 40), center=True, shadow=True)
         s.draw_list(surf, 50, 18, 270)
         if app.cfg['cam'] == 'zone':
-            msg = ('La caméra pivote selon la moitié de glace où est la rondelle' if app.cfg['lang'] == 'fr'
-                   else 'Camera flips with the half of the ice the puck is in')
+            msg = ('La caméra pivote quand la rondelle franchit une ligne bleue' if app.cfg['lang'] == 'fr'
+                   else 'Camera flips when the puck crosses a blue line')
         elif app.cfg['cam'] == 'poss':
             msg = ('La caméra regarde le filet que l\'équipe en possession attaque' if app.cfg['lang'] == 'fr'
                    else 'Camera faces the net the puck carrier attacks')

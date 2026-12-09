@@ -18,7 +18,7 @@ source.include_exts = py
 # Icone de l'application (generee par make_icon.py)
 icon.filename = %(source.dir)s/icon.png
 source.exclude_dirs = assets, bin, build, dist, .buildozer, __pycache__
-version = 0.1
+version = 0.2
 
 # Python 3.10 dans l'APK (et pour l'outil de build), sinon pygame ne compile pas.
 requirements = python3==3.10.12,hostpython3==3.10.12,pygame
