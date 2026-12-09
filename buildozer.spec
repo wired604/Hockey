@@ -29,6 +29,9 @@ fullscreen = 1
 android.archs = arm64-v8a
 # Réseau local : sockets UDP + réception des annonces wifi
 android.accept_sdk_license = True
+android.api = 34
+android.minapi = 21
+android.build_tools_version = 34.0.0
 android.ndk = 25b
 p4a.branch = v2024.01.21
 p4a.bootstrap = sdl2
