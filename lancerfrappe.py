@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 """LANCER FRAPPÉ — hockey 16-bit à la NHL 94.
 
-La caméra (style « mode 7 » de la Super Nintendo) pivote de 180° quand la rondelle franchit une
-ligne bleue : en zone d'attaque, on regarde toujours vers le filet, donc la ligne de tir est
-toujours devant soi.
+Caméra en perspective (style « mode 7 » de la Super Nintendo). Par défaut, vue télé de côté à la
+FIFA : les filets à gauche et à droite, la caméra glisse avec le jeu. Dans les réglages : vue
+verticale classique, ou vue verticale qui pivote quand la rondelle franchit une ligne bleue.
 
 Un seul fichier, pygame ou pygame-ce. Tout le pixel art et tous les sons sont générés par le code.
 Contrôles :
@@ -21,7 +21,7 @@ import os, sys, math, random, json, array
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame
 
-VERSION = '0.3'
+VERSION = '0.4'
 ANDROID = ('ANDROID_ARGUMENT' in os.environ or 'ANDROID_PRIVATE' in os.environ
            or hasattr(sys, 'getandroidapilevel'))
 
@@ -80,7 +80,7 @@ TXT = {
         title='LANCER FRAPPÉ', sub='HOCKEY 16-BIT', play1='MATCH CONTRE L\'ORDI', play2='2 JOUEURS', demo='DÉMO ORDI CONTRE ORDI',
         settings='RÉGLAGES', quit='QUITTER', home='DOMICILE', away='VISITEUR', plen='PÉRIODES', diff='DIFFICULTÉ',
         start='COMMENCER', back='RETOUR', easy='FACILE', normal='NORMAL', hard='DIFFICILE', lang='LANGUE', music='MUSIQUE',
-        sfx='EFFETS SONORES', cam='CAMÉRA', cam_zone='SUIT LA ZONE', cam_poss='SUIT L\'ATTAQUE', cam_fixed='FIXE',
+        sfx='EFFETS SONORES', cam='CAMÉRA', cam_side='TÉLÉ (DE CÔTÉ)', cam_zone='PIVOT AUX LIGNES BLEUES', cam_fixed='VERTICALE',
         autosw='CHANGEMENT AUTO', radar='RADAR', on='OUI', off='NON', goal='BUT !', save='ARRÊT !', post='POTEAU !',
         shots='TIRS', hits='MISES EN ÉCHEC', resume='REPRENDRE', quitm='QUITTER LE MATCH', pause='PAUSE',
         endp='FIN DE LA {} PÉRIODE', endot='FIN DE LA PROLONGATION', press='APPUIE POUR CONTINUER', stars='LES TROIS ÉTOILES',
@@ -94,7 +94,7 @@ TXT = {
         title='LANCER FRAPPÉ', sub='16-BIT HOCKEY', play1='PLAY VS CPU', play2='2 PLAYERS', demo='CPU VS CPU DEMO',
         settings='SETTINGS', quit='QUIT', home='HOME', away='AWAY', plen='PERIODS', diff='DIFFICULTY',
         start='START', back='BACK', easy='EASY', normal='NORMAL', hard='HARD', lang='LANGUAGE', music='MUSIC',
-        sfx='SOUND FX', cam='CAMERA', cam_zone='FOLLOWS ZONE', cam_poss='FOLLOWS ATTACK', cam_fixed='FIXED',
+        sfx='SOUND FX', cam='CAMERA', cam_side='TV (SIDE VIEW)', cam_zone='FLIP AT BLUE LINES', cam_fixed='VERTICAL',
         autosw='AUTO SWITCH', radar='RADAR', on='ON', off='OFF', goal='GOAL!', save='SAVE!', post='POST!',
         shots='SHOTS', hits='HITS', resume='RESUME', quitm='QUIT MATCH', pause='PAUSED',
         endp='END OF {} PERIOD', endot='END OF OVERTIME', press='PRESS TO CONTINUE', stars='THREE STARS',
@@ -159,7 +159,7 @@ def data_dir():
         return os.path.dirname(os.path.abspath(__file__))
 
 
-CFG_DEFAULT = dict(lang='fr', music=True, sfx=True, cam='zone', autosw=True, radar=True, plen=3, diff=1, home=0, away=1)
+CFG_DEFAULT = dict(cfgv=2, lang='fr', music=True, sfx=True, cam='side', autosw=True, radar=True, plen=3, diff=1, home=0, away=1)
 
 
 def load_cfg():
@@ -169,6 +169,9 @@ def load_cfg():
             c.update(json.load(f))
     except Exception:
         pass
+    if c.get('cfgv', 1) < 2 or c.get('cam') not in ('side', 'fixed', 'zone'):
+        c['cam'] = 'side'           # v0.4 : la caméra télé (de côté) devient celle par défaut
+        c['cfgv'] = 2
     return c
 
 
@@ -762,9 +765,8 @@ class Match:
         s.fo_spot = (CX, RL / 2)
         s.fo_press = [False, False]
         s.goal_info = None
-        s.cam_tgt = 0.0
-        s.cam_yaw = 0.0
-        s.cam_x, s.cam_y = CX, RL / 2
+        s.cam_tgt = s.cam_yaw = math.pi / 2 if s.cfg['cam'] == 'side' else 0.0
+        s.cam_x, s.cam_y = (52.0 if s.cfg['cam'] == 'side' else CX), RL / 2
         s.result = None
         s.faceoff(CX, RL / 2)
 
@@ -1704,13 +1706,21 @@ class Match:
         o = pk.owner
         px_, py_ = (o.x, o.y) if o is not None else (pk.x, pk.y)
         tgt = s.cam_tgt
+        if mode == 'side':
+            # caméra télé, à la FIFA : de côté, les filets à gauche et à droite, elle glisse avec le jeu
+            s.cam_tgt = s.cam_yaw = math.pi / 2
+            halfw = s.app.sw / 2 / (FS / D0)
+            tx = 52 + (px_ - CX) * 0.2
+            vy = o.vy * 0.3 if o is not None else pk.vy * 0.15
+            ty = clamp(py_ + vy, halfw - 30, RL - halfw + 30)
+            k = min(1.0, 4.5 * dt)
+            s.cam_x += (tx - s.cam_x) * k
+            s.cam_y += (ty - s.cam_y) * k
+            return
         if mode == 'zone':
             # pivote seulement quand la rondelle franchit une ligne bleue (entrée de zone)
             if py_ < BL_TOP - 2: tgt = 0.0
             elif py_ > BL_BOT + 2: tgt = math.pi
-        elif mode == 'poss':
-            w = o or pk.last
-            if w is not None: tgt = 0.0 if s.attack_end[w.team] == 0 else math.pi
         else:
             tgt = 0.0
         s.cam_tgt = tgt
@@ -1883,12 +1893,14 @@ class Match:
 
     def draw_radar(s, surf):
         sw = s.app.sw
-        w, h = 26, 60
+        side = abs(math.sin(s.cam_tgt)) > 0.7
+        w, h = (64, 27) if side else (26, 60)
         x0, y0 = sw - w - 5, 4
         flip = abs(angdiff(s.cam_yaw, 0)) > math.pi / 2
         pygame.draw.rect(surf, (14, 16, 26), (x0 - 1, y0 - 1, w + 2, h + 2))
         pygame.draw.rect(surf, (200, 214, 230), (x0, y0, w, h), border_radius=6)
         def m(x, y):
+            if side: return x0 + y / RL * w, y0 + (RW - x) / RW * h
             if flip: x, y = RW - x, RL - y
             return x0 + x / RW * w, y0 + y / RL * h
         for yy, c in ((BL_TOP, (40, 80, 200)), (BL_BOT, (40, 80, 200)), (RL / 2, (206, 40, 48))):
@@ -1930,6 +1942,11 @@ class App:
         s.mode2p = False
         s.spr = {}
         s.perim = build_perimeter()
+        s.ad_spans = [(CR + 2, 0, CX - 2, 0, 0, -1), (CX + 2, 0, RW - CR - 2, 0, 0, -1),
+                      (CR + 2, RL, CX - 2, RL, 0, 1), (CX + 2, RL, RW - CR - 2, RL, 0, 1)]
+        for x, nx in ((RW, 1), (0, -1)):
+            for y0, y1 in ((CR + 6, 118), (128, 192), (208, 272), (282, RL - CR - 6)):
+                s.ad_spans.append((x, y0, x, y1, nx, 0))
         s.ads = s.make_ads()
         s.set_rink(None)
         s.loading()
@@ -2080,18 +2097,16 @@ class App:
                 pygame.draw.polygon(dst, c, [(pa[0], pa[1] - z0 * pa[2]), (pb[0], pb[1] - z0 * pb[2]),
                                              (pb[0], pb[1] - z1 * pb[2]), (pa[0], pa[1] - z1 * pa[2])])
         # publicités sur les bandes du fond
-        k = 0
-        for e in (0, 1):
-            y = 0 if e == 0 else RL
-            spans = [(CR + 2, CX - 2), (CX + 2, RW - CR - 2)]
-            if e == 1: spans = [(b, a) for a, b in reversed(spans)]
-            for i, (xa, xb) in enumerate(spans):
-                ad = s.ads[(e * 2 + i) % len(s.ads)]
-                pa = v.proj(xa, y)
-                pb = v.proj(xb, y)
-                if not pa or not pb: continue
-                if (v.py - y) * (-1 if e == 0 else 1) > 0: continue
-                if pb[0] - pa[0] < 6: continue
+        for i, (ax, ay, bx, by, nx, ny) in enumerate(s.ad_spans):
+            mx, my = (ax + bx) / 2, (ay + by) / 2
+            if (v.px - mx) * nx + (v.py - my) * ny >= 0: continue     # on voit l'endos de la bande
+            ad = s.ads[i % len(s.ads)]
+            pa = v.proj(ax, ay)
+            pb = v.proj(bx, by)
+            if not pa or not pb: continue
+            if pb[0] < pa[0]: pa, pb = pb, pa
+            L_ = math.hypot(bx - ax, by - ay)
+            if pb[0] - pa[0] >= max(6, 0.55 * L_ * (pa[2] + pb[2]) / 2):     # pas de pub vue de profil
                 sc = (pa[2] + pb[2]) / 2
                 h = (WALL_H - 2.6) * sc
                 yb = (pa[1] + pb[1]) / 2 - 1.5 * sc
@@ -2112,7 +2127,7 @@ class App:
         up = lambda p, z: (p[0], p[1] - z * p[2])
         MLt, MRt, BLt, BRt = up(ml, CROSSBAR), up(mr, CROSSBAR), up(bl, 4.5), up(br, 4.5)
         ML, MR, BL, BR = up(ml, 0), up(mr, 0), up(bl, 0), up(br, 0)
-        mesh = (226, 230, 238)
+        mesh = (150, 158, 178)
         L = lambda a, b, c=mesh, w=1: pygame.draw.line(dst, c, a, b, w)
         lp = lambda a, b, t: (lerp(a[0], b[0], t), lerp(a[1], b[1], t))
         for k in range(6):
@@ -2131,9 +2146,9 @@ class App:
         L(ML, BL, red, 1)
         L(BL, BR, red, 1)
         L(BR, MR, red, 1)
-        L(ML, MLt, red, w + 1)
-        L(MR, MRt, red, w + 1)
-        L(MLt, MRt, red, w + 1)
+        L(ML, MLt, red, w + 2)
+        L(MR, MRt, red, w + 2)
+        L(MLt, MRt, red, w + 2)
 
     # ---------------------------------------------------------- entrées
     def add_joy(s, j):
@@ -2529,7 +2544,7 @@ class Settings(Menu):
         yn = lambda v: tr('on') if v else tr('off')
         return [('lang', tr('lang'), 'FRANÇAIS' if c['lang'] == 'fr' else 'ENGLISH'),
                 ('music', tr('music'), yn(c['music'])), ('sfx', tr('sfx'), yn(c['sfx'])),
-                ('cam', tr('cam'), tr({'zone': 'cam_zone', 'poss': 'cam_poss', 'fixed': 'cam_fixed'}[c['cam']])),
+                ('cam', tr('cam'), tr({'side': 'cam_side', 'zone': 'cam_zone', 'fixed': 'cam_fixed'}[c['cam']])),
                 ('autosw', tr('autosw'), yn(c['autosw'])), ('radar', tr('radar'), yn(c['radar'])),
                 ('back', tr('back'), None)]
 
@@ -2538,7 +2553,7 @@ class Settings(Menu):
         c = app.cfg
         if k == 'lang': c['lang'] = 'en' if c['lang'] == 'fr' else 'fr'
         elif k == 'cam':
-            o = ['zone', 'poss', 'fixed']
+            o = ['side', 'fixed', 'zone']
             c['cam'] = o[(o.index(c['cam']) + (d or 1)) % 3]
         elif k in ('music', 'sfx', 'autosw', 'radar'):
             c[k] = not c[k]
@@ -2563,14 +2578,15 @@ class Settings(Menu):
             s.backdrop(surf)
         app.text(surf, app.tr('settings'), app.font_m, (app.sw / 2, 20), (255, 214, 40), center=True, shadow=True)
         s.draw_list(surf, 50, 18, 270)
+        fr = app.cfg['lang'] == 'fr'
         if app.cfg['cam'] == 'zone':
-            msg = ('La caméra pivote quand la rondelle franchit une ligne bleue' if app.cfg['lang'] == 'fr'
+            msg = ('La caméra pivote quand la rondelle franchit une ligne bleue' if fr
                    else 'Camera flips when the puck crosses a blue line')
-        elif app.cfg['cam'] == 'poss':
-            msg = ('La caméra regarde le filet que l\'équipe en possession attaque' if app.cfg['lang'] == 'fr'
-                   else 'Camera faces the net the puck carrier attacks')
+        elif app.cfg['cam'] == 'side':
+            msg = ('Vue de côté comme à la télé : les filets à gauche et à droite' if fr
+                   else 'TV side view: the nets are left and right')
         else:
-            msg = 'Vue classique, sans pivot' if app.cfg['lang'] == 'fr' else 'Classic view, no flip'
+            msg = 'Vue verticale classique, sans pivot' if fr else 'Classic vertical view, no flip'
         app.text(surf, msg, app.font_s, (app.sw / 2, SH - 14), (180, 200, 235), center=True, shadow=True)
 
 

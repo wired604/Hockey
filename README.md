@@ -1,6 +1,6 @@
 # Lancer Frappé
 
-Hockey 16-bit à la NHL 94. La caméra en perspective (style « mode 7 » de la Super Nintendo) pivote de 180° quand la rondelle franchit une ligne bleue : en zone d'attaque, on regarde toujours vers le filet, donc la ligne de tir est toujours devant soi. Python + pygame, un seul fichier, tout généré par code (sprites, patinoire, sons, musique).
+Hockey 16-bit à la NHL 94. Caméra en perspective (style « mode 7 » de la Super Nintendo). Par défaut, vue télé de côté à la FIFA : les filets à gauche et à droite, la caméra glisse avec le jeu. Python + pygame, un seul fichier, tout généré par code (sprites, patinoire, sons, musique).
 
 ## Ce qu'il y a dedans
 
@@ -8,7 +8,7 @@ Hockey 16-bit à la NHL 94. La caméra en perspective (style « mode 7 » de la 
 - 3 périodes de 1 à 10 minutes, prolongation, trois étoiles à la fin
 - 8 équipes fictives, dont les Foreurs de Fragoria et les Ratfolk de Sanctum Ferox (univers Sous-Monde)
 - Contre l'ordi (3 difficultés), 2 joueurs sur le même écran, démo ordi contre ordi
-- Caméra : pivote aux lignes bleues (par défaut), suit l'attaque, ou fixe
+- Caméra : télé de côté (par défaut), verticale, ou verticale qui pivote aux lignes bleues
 - Clavier, manette et contrôles tactiles (Android)
 
 ## Contrôles
