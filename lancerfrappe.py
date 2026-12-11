@@ -21,7 +21,7 @@ import os, sys, math, random, json, array
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame
 
-VERSION = '0.5'
+VERSION = '0.6'
 ANDROID = ('ANDROID_ARGUMENT' in os.environ or 'ANDROID_PRIVATE' in os.environ
            or hasattr(sys, 'getandroidapilevel'))
 
@@ -39,8 +39,8 @@ TW, TH = RW + 2 * PX, RL + 2 * PY
 FO_DOTS = [(CX - 44, 62), (CX + 44, 62), (CX - 44, 338), (CX + 44, 338)]
 
 # ============================================================== CAMÉRA « MODE 7 »
-Q = 3                         # densité de pixels : l'image interne a 3 fois plus de pixels qu'en v0.4
-TQ = 3                        # pixels de texture de patinoire par unité monde
+Q = 2                         # densité de pixels : l'image interne a 2 fois plus de pixels qu'en v0.4
+TQ = 2                        # pixels de texture de patinoire par unité monde
 SH = 224 * Q                  # hauteur interne de l'image (la largeur suit le format de l'écran)
 SW_MIN, SW_MAX = 300 * Q, 560 * Q
 HY = -336.0 * Q               # horizon (au-dessus de l'image)
