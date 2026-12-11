@@ -21,7 +21,7 @@ import os, sys, math, random, json, array
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame
 
-VERSION = '0.4'
+VERSION = '0.5'
 ANDROID = ('ANDROID_ARGUMENT' in os.environ or 'ANDROID_PRIVATE' in os.environ
            or hasattr(sys, 'getandroidapilevel'))
 
@@ -39,15 +39,18 @@ TW, TH = RW + 2 * PX, RL + 2 * PY
 FO_DOTS = [(CX - 44, 62), (CX + 44, 62), (CX - 44, 338), (CX + 44, 338)]
 
 # ============================================================== CAMÉRA « MODE 7 »
-SH = 224                      # hauteur interne de l'image (la largeur suit le format de l'écran)
-HY = -336.0                   # horizon (au-dessus de l'image)
-FS = 597.0                    # échelle latérale
-KK = 167160.0                 # hauteur caméra x focale
-S_MID = 1.6                   # échelle « native » des sprites
-TROW = 140                    # rangée de l'écran où se place la cible de la caméra
+Q = 3                         # densité de pixels : l'image interne a 3 fois plus de pixels qu'en v0.4
+TQ = 3                        # pixels de texture de patinoire par unité monde
+SH = 224 * Q                  # hauteur interne de l'image (la largeur suit le format de l'écran)
+SW_MIN, SW_MAX = 300 * Q, 560 * Q
+HY = -336.0 * Q               # horizon (au-dessus de l'image)
+FS = 597.0 * Q                # échelle latérale
+KK = 167160.0 * Q             # hauteur caméra x focale
+S_MID = 1.6 * Q               # échelle « native » des sprites
+TROW = 140 * Q                # rangée de l'écran où se place la cible de la caméra
 D0 = KK / (TROW - HY)         # distance au sol caméra -> cible
 FPS = 60
-BAND = 2                      # rangées par bande de rendu du sol
+BAND = 3                      # rangées par bande de rendu du sol
 
 ROLES = ['C', 'LW', 'RW', 'LD', 'RD', 'G']
 LANE = {'C': 0, 'LW': -42, 'RW': 42, 'LD': -30, 'RD': 30, 'G': 0}
@@ -116,6 +119,7 @@ def norm(x, y):
 def angdiff(a, b): return (b - a + math.pi) % (2 * math.pi) - math.pi
 def shade(c, f): return tuple(clamp(int(v * f), 0, 255) for v in c)
 def mix(c1, c2, t): return tuple(int(lerp(a, b, t)) for a, b in zip(c1, c2))
+def lerp_pt(a, b, t): return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
 def goal_y(end): return GL_TOP if end == 0 else GL_BOT
 def into(end): return 1 if end == 0 else -1     # direction (en y) du filet vers la glace
 
@@ -363,10 +367,16 @@ DIGITS = {'0': ['111', '101', '101', '101', '111'], '1': ['010', '110', '010', '
           '6': ['111', '100', '111', '101', '111'], '7': ['111', '001', '010', '010', '010'], '8': ['111', '101', '111', '101', '111'],
           '9': ['111', '101', '111', '001', '111']}
 SKIN = (236, 188, 150)
-CAGE = (140, 140, 152)
+CAGE = (150, 150, 162)
 BOOT = (30, 30, 36)
 BLADE = (214, 220, 230)
+HOLDER = (70, 70, 80)
 OUTLINE = (16, 16, 26)
+EYE = (34, 28, 30)
+VISOR = (176, 200, 226)
+
+
+def lighten(c, t=0.3): return mix(c, (255, 255, 255), t)
 
 
 def make_kit(T, away):
@@ -389,210 +399,271 @@ def outline(surf):
     return o
 
 
-def draw_digits(S, txt, x, y, c):
-    for k, ch in enumerate(txt):
+def painter(S):
+    """Outils de dessin : coordonnées en unités de sprite (x Q pixels), F/Lf en pixels fins."""
+    def R(x, y, w, h, c):
+        pygame.draw.rect(S, c, (round(x * Q), round(y * Q), max(1, round(w * Q)), max(1, round(h * Q))))
+    def E(x, y, w, h, c, wd=0):
+        pygame.draw.ellipse(S, c, (round(x * Q), round(y * Q), max(2, round(w * Q)), max(2, round(h * Q))), wd)
+    def F(x, y, w, h, c):
+        pygame.draw.rect(S, c, (round(x * Q), round(y * Q), w, h))
+    def L(x0, y0, x1, y1, c, w=1):
+        pygame.draw.line(S, c, (round(x0 * Q), round(y0 * Q)), (round(x1 * Q), round(y1 * Q)), w)
+    return R, E, F, L
+
+
+def draw_number(S, txt, cx, y, c, k=2):
+    """Numéro en chiffres 3x5 agrandis k fois ; cx, y en pixels fins."""
+    w = len(txt) * 4 * k - k
+    x0 = int(cx - w / 2)
+    for i, ch in enumerate(txt):
         rows = DIGITS.get(ch)
         if not rows: continue
-        for j, row in enumerate(rows):
-            for i, b in enumerate(row):
-                if b == '1': S.set_at((x + k * 4 + i, y + j), c)
+        for jj, row in enumerate(rows):
+            for m_, b in enumerate(row):
+                if b == '1': pygame.draw.rect(S, c, (x0 + i * 4 * k + m_ * k, y + jj * k, k, k))
+
+
+def skate(R, F, L, x, w, fwd=0.0):
+    R(x, 23, w, 2, BOOT)
+    F(x + 0.34, 23.34, max(1, round(w * Q) - 2), 1, (88, 88, 100))
+    L(x + 0.4, 24.0, x + w - 0.6, 23.6, (230, 230, 236))
+    R(x - 0.3 + fwd, 25, w + 0.6, 0.34, HOLDER)
+    R(x - 0.5 + fwd, 25.34, w + 1.0, 0.66, BLADE)
+
+
+def sock(R, F, x, y, w, c, st):
+    R(x, y, w, 23 - y, c)
+    R(x, y + 1.2, w, 0.55, st)
+    R(x, y + 2.1, w, 0.34, st)
+    F(x, y, 1, round((23 - y) * Q), lighten(c, 0.22))
 
 
 def skater_sprite(kit, d, frame, num=None):
     """d : 0 dos, 1 dos-diagonale droite, 2 profil droit, 3 face-diagonale droite, 4 face. frame : 0 repos, 1-2 enjambées."""
-    S = pygame.Surface((15, 26), pygame.SRCALPHA)
-    R = lambda x, y, w, h, c: pygame.draw.rect(S, c, (x, y, w, h))
+    S = pygame.Surface((15 * Q, 26 * Q), pygame.SRCALPHA)
+    R, E, F, L = painter(S)
     j, j2, st, hc, h2, p, g = kit['j'], kit['j2'], kit['st'], kit['h'], kit['h2'], kit['p'], kit['g']
-    sock2 = st
+    jh, hh, gh = lighten(j, 0.28), lighten(hc, 0.4), lighten(g, 0.3)
     if d == 2:   # profil
         if frame == 0: legs = [(5, 19, 0), (7, 19, 1)]
         elif frame == 1: legs = [(8, 19, 0), (3, 19, 1)]
         else: legs = [(3, 19, 0), (8, 18, 1)]
-        for lx, ly, back in legs:
-            c = j2 if back else j
-            R(lx, ly, 3, 23 - ly, c)
-            R(lx, ly + 2, 3, 1, sock2)
-            R(lx, 23, 4, 2, BOOT)
-            R(lx - 1, 25, 6, 1, BLADE)
+        for lx, ly, back in sorted(legs, key=lambda t: -t[2]):
+            sock(R, F, lx, ly, 3, j2 if back else j, shade(st, 0.8) if back else st)
+            skate(R, F, L, lx, 3.6, 0.3)
         R(4, 15, 6, 4, p)
-        R(4, 6, 7, 9, j)
-        R(4, 6, 2, 9, j2)
-        R(4, 12, 7, 1, st)
-        R(7, 8, 3, 4, j)               # bras avant
-        R(9, 12, 3, 2, g)              # gant
-        R(5, 0, 5, 1, hc)
-        R(4, 1, 6, 4, hc)
-        R(5, 5, 4, 1, hc)
-        R(4, 1, 2, 4, h2)
-        R(8, 2, 3, 3, SKIN)
-        R(8, 1, 3, 1, hc)
-        S.set_at((9, 3), (30, 30, 30))
-        R(10, 2, 1, 3, CAGE)
+        R(4, 15, 6, 0.67, shade(p, 0.7))
+        R(4, 16, 0.4, 3, st)
+        E(3.5, 6, 7.5, 4, j)
+        R(4, 7.5, 7, 7.5, j)
+        R(4, 7, 2, 8, j2)
+        R(10.4, 8, 0.4, 6, jh)
+        R(4, 12.6, 7, 0.67, st)
+        R(4, 13.6, 7, 0.34, st)
+        R(7, 8, 3, 4.4, j)                 # bras avant
+        R(7, 10.6, 3, 0.5, st)
+        E(8.8, 11.6, 3.4, 2.8, g)          # gant
+        F(9.4, 12.0, 2, 2, gh)
+        E(4, 0, 6.6, 5.8, hc)              # casque
+        E(4.6, 0.5, 2.6, 1.6, hh)
+        R(8.2, 2, 2.6, 3, SKIN)            # visage
+        F(10.8, 3.0, 2, 2, shade(SKIN, 0.85))
+        F(9.4, 2.7, 2, 2, EYE)
+        R(8, 1.6, 3.1, 0.6, VISOR)
+        L(10.9, 2.0, 10.9, 5.0, CAGE)
+        L(8.4, 4.7, 10.9, 4.7, CAGE)
+        L(6.4, 4.8, 8.6, 5.4, (40, 40, 46))   # jugulaire
     else:
         back = d in (0, 1)
         sh = 1 if d in (1, 3) else 0
-        # jambes
         if frame == 0: lx, rx, ly, ry = 4, 8, 19, 19
         elif frame == 1: lx, rx, ly, ry = 3, 8, 19, 18
         else: lx, rx, ly, ry = 4, 9, 18, 19
         for x, y in ((lx, ly), (rx, ry)):
-            R(x, y, 3, 23 - y, j)
-            R(x, y + 2, 3, 1, sock2)
-            R(x, 23, 3, 2, BOOT)
-            R(x - (1 if x < 7 else 0), 25, 4, 1, BLADE)
-        R(4, 15, 7, 4, p)
-        R(4, 15, 7, 1, shade(p, 0.7))
-        # torse et bras
-        R(3, 6, 9, 9, j)
-        R(2, 7, 11, 3, j)
+            sock(R, F, x, y, 3, j, st)
+            skate(R, F, L, x, 3)
+        R(4, 15, 7, 4, p)                  # culottes
+        R(4, 15, 7, 0.67, shade(p, 0.7))
+        L(7.5, 15.7, 7.5, 19, shade(p, 0.6))
+        R(4, 15.7, 0.34, 3.3, st)
+        R(10.66, 15.7, 0.34, 3.3, st)
+        E(2, 6, 11, 4.4, j)                # épaules
+        R(3, 7.5, 9, 7.5, j)
         R(1, 8, 2, 6, j)
-        R(12, 8, 2, 6, j)
-        R(10, 6, 2, 9, j2)
         R(12, 8, 2, 6, j2)
-        R(1, 11, 2, 1, st)
-        R(12, 11, 2, 1, st)
-        R(3, 13, 9, 1, st)
-        R(1, 14, 2, 2, g)
-        R(12, 14, 2, 2, g)
-        # tête
-        R(5 + sh, 0, 5, 1, hc)
-        R(4 + sh, 1, 7, 4, hc)
-        R(5 + sh, 5, 5, 1, hc)
-        R(9 + sh, 1, 2, 4, h2)
+        R(10, 6.8, 2, 8.2, j2)
+        R(3, 7.5, 0.67, 7, jh)
+        R(1, 8.4, 0.5, 5, jh)
+        R(1, 11, 2, 0.67, st)
+        R(12, 11, 2, 0.67, st)
+        R(3, 13, 9, 0.67, st)
+        R(3, 14, 9, 0.34, st)
+        E(0.6, 13.5, 2.8, 2.6, g)          # gants
+        E(11.6, 13.5, 2.8, 2.6, g)
+        F(1.1, 13.9, 2, 2, gh)
+        E(4 + sh, 0, 7, 6, hc)             # casque
+        E(4.6 + sh, 0.5, 2.8, 1.8, hh)
         if back:
+            L(6.3 + sh, 1.0, 6.3 + sh, 2.6, kit['h2'])
+            L(8.7 + sh, 1.0, 8.7 + sh, 2.6, kit['h2'])
             if num is not None:
-                txt = str(num)
-                draw_digits(S, txt, 7 - (len(txt) * 4 - 1) // 2 + sh, 7, kit['num'])
-            if sh: R(10 + sh, 2, 1, 2, SKIN)
+                draw_number(S, str(num), (7.5 + sh) * Q, round(7.9 * Q), kit['num'], k=2)
+            if sh: R(10.6 + sh, 2.2, 0.6, 1.6, SKIN)
         else:
-            R(5 + sh, 2, 5, 3, SKIN)
-            S.set_at((6 + sh, 3), (30, 30, 30))
-            S.set_at((8 + sh, 3), (30, 30, 30))
-            R(5 + sh, 4, 5, 1, CAGE)
-            R(6 + sh, 8, 3, 3, st)
-            S.set_at((7 + sh, 9), kit['accent'])
+            E(5 + sh, 1.8, 5, 3.9, SKIN)
+            R(5 + sh, 1.8, 5, 0.6, VISOR)
+            F(6.2 + sh, 3.0, 2, 2, EYE)
+            F(8.2 + sh, 3.0, 2, 2, EYE)
+            F(7.2 + sh, 4.4, 2, 1, shade(SKIN, 0.7))
+            for yy in (3.9, 4.8):
+                L(5.2 + sh, yy, 9.8 + sh, yy, CAGE)
+            for xx in (6.0, 7.5, 9.0):
+                L(xx + sh, 2.6, xx + sh, 5.4, CAGE)
+            E(6 + sh, 8, 3, 3, st)          # écusson
+            E(6.7 + sh, 8.7, 1.6, 1.6, kit['accent'])
     return outline(S)
 
 
 def goalie_sprite(kit, d, frame):
-    S = pygame.Surface((19, 26), pygame.SRCALPHA)
-    R = lambda x, y, w, h, c: pygame.draw.rect(S, c, (x, y, w, h))
+    S = pygame.Surface((19 * Q, 26 * Q), pygame.SRCALPHA)
+    R, E, F, L = painter(S)
     j, j2, st = kit['j'], kit['j2'], kit['st']
-    PAD = (240, 240, 244)
-    PAD2 = (200, 200, 210)
+    PAD, PAD2 = (240, 240, 244), (196, 198, 210)
     sp = 1 if frame == 1 else 0
-    # jambières
-    R(2 - sp, 14, 6, 11, PAD)
-    R(11 + sp, 14, 6, 11, PAD)
-    R(2 - sp, 17, 6, 1, j)
-    R(11 + sp, 17, 6, 1, j)
-    R(2 - sp, 21, 6, 1, j)
-    R(11 + sp, 21, 6, 1, j)
-    R(6 - sp, 14, 2, 11, PAD2)
-    R(15 + sp, 14, 2, 11, PAD2)
-    R(2 - sp, 25, 6, 1, BOOT)
-    R(11 + sp, 25, 6, 1, BOOT)
-    # culottes, chandail
+    for x in (2 - sp, 11 + sp):                      # jambières
+        R(x, 14, 6, 11, PAD)
+        R(x + 4, 14, 2, 11, PAD2)
+        for yy in (17, 21):
+            R(x, yy, 6, 0.67, j)
+        for yy in (15.3, 19.3, 23.3):
+            L(x + 0.4, yy, x + 5.6, yy, PAD2)
+        R(x, 25, 6, 1, BOOT)
     R(4, 12, 11, 3, kit['p'])
     R(3, 5, 13, 8, j)
     R(13, 5, 3, 8, j2)
+    R(3, 5, 0.67, 8, lighten(j, 0.28))
     R(1, 6, 3, 6, j)
     R(15, 6, 3, 6, j2)
-    R(3, 10, 13, 1, st)
+    R(3, 10, 13, 0.67, st)
+    R(3, 11, 13, 0.34, st)
     if d == 2:
-        R(13, 7, 6, 5, PAD)        # bouclier
+        R(13, 7, 6, 5, PAD)                          # bouclier
         R(14, 8, 4, 3, j)
-        R(4, 0, 7, 6, (236, 236, 236))
+        E(4, 0, 7, 6, (236, 236, 236))
         R(9, 1, 3, 4, (60, 60, 70))
-        R(9, 2, 3, 1, CAGE)
+        for yy in (2, 3, 4):
+            L(9, yy, 12, yy, CAGE)
+        R(4, 1, 2, 3, st)
     else:
-        R(0, 4, 5, 6, (230, 200, 60) if d >= 3 else PAD)     # mitaine
-        R(1, 5, 3, 4, shade(st, 0.9))
-        R(14, 6, 5, 6, PAD)                                     # bouclier
+        if d >= 3:                                   # mitaine
+            E(0, 4, 5, 6, (230, 200, 60))
+            for xx in (1.2, 2.4, 3.6):
+                L(xx, 4.8, xx, 8.6, (180, 150, 40))
+        else:
+            E(0, 4, 5, 6, PAD)
+        R(1, 5, 3, 4, shade(st, 0.9)) if d < 3 else None
+        R(14, 6, 5, 6, PAD)                          # bouclier
         R(15, 7, 3, 4, j)
-        R(6, 0, 7, 6, (236, 236, 236))
-        R(6, 0, 7, 1, kit['h'])
+        E(6, 0, 7, 6.2, (236, 236, 236))             # masque
+        R(6.4, 0.3, 6.2, 0.8, kit['h'])
         if d >= 3:
             R(7, 2, 5, 3, (60, 60, 70))
-            R(7, 3, 5, 1, CAGE)
-            R(9, 2, 1, 3, CAGE)
+            for yy in (2.8, 3.8):
+                L(7, yy, 12, yy, CAGE)
+            for xx in (8.2, 9.5, 10.8):
+                L(xx, 2, xx, 5, CAGE)
+            R(6.2, 1.2, 0.8, 3.6, st)
+            R(12, 1.2, 0.8, 3.6, st)
         else:
             R(8, 1, 3, 4, kit['h'])
+            L(9.5, 0.6, 9.5, 5.2, st, 2)
     return outline(S)
 
 
-def build_rink(logo_team=None, ad_font=None):
+def build_rink(logo_team=None):
+    k = TQ
     rnd = random.Random(42)
-    tex = pygame.Surface((TW, TH))
+    tex = pygame.Surface((TW * k, TH * k))
     tex.fill((26, 28, 40))
-    # gradins : têtes de la foule
-    crowd = [(200, 60, 60), (60, 80, 200), (230, 230, 230), (230, 200, 60), (60, 160, 80), (40, 40, 50), (180, 120, 80), (240, 170, 150)]
-    for y in range(0, TH, 4):
-        for x in range(0, TW, 3):
-            if PX - 16 < x < PX + RW + 14 and PY - 16 < y < PY + RL + 14: continue
-            if rnd.random() < 0.72:
-                c = rnd.choice(crowd)
-                pygame.draw.rect(tex, shade(c, 0.6), (x, y + 1, 2, 2))
-                tex.set_at((x, y), c)
-    for y in range(0, TH, 8):
-        pygame.draw.line(tex, (18, 18, 28), (0, y + 3), (TW, y + 3))
+    # gradins : une tuile de foule (têtes et chandails) répétée
+    skins = [(236, 188, 150), (198, 146, 108), (140, 96, 66), (250, 214, 180), (112, 76, 54)]
+    shirts = [(200, 60, 60), (60, 80, 200), (230, 230, 230), (230, 200, 60), (60, 160, 80), (40, 40, 50),
+              (180, 120, 80), (240, 170, 150), (36, 104, 200), (176, 22, 42)]
+    tile = pygame.Surface((240, 160))
+    tile.fill((24, 24, 34))
+    for y in range(0, 160, 5):
+        pygame.draw.line(tile, (34, 34, 46), (0, y + 4), (240, y + 4))
+        for x in range(0, 240, 4):
+            if rnd.random() < 0.82:
+                c = rnd.choice(shirts)
+                ox = rnd.choice((0, 0, 1))
+                pygame.draw.rect(tile, shade(c, 0.78), (x + ox, y + 2, 3, 2))
+                tile.set_at((x + ox + 1, y + 2), c)
+                pygame.draw.rect(tile, rnd.choice(skins), (x + ox + 1, y, 2, 2))
+    for y in range(0, TH * k, 160):
+        for x in range(0, TW * k, 240):
+            tex.blit(tile, (x, y))
     # couloir autour de la bande + bancs
-    pygame.draw.rect(tex, (48, 44, 52), (PX - 14, PY - 14, RW + 28, RL + 28), border_radius=CR + 12)
-    for (y0, c) in ((PY + 140, (70, 70, 90)), (PY + 212, (70, 70, 90))):
-        pygame.draw.rect(tex, c, (PX + RW + 2, y0, 10, 48))
-        pygame.draw.rect(tex, (110, 80, 50), (PX + RW + 5, y0 + 2, 5, 44))
+    W = lambda v: int(round(v * k))
+    pygame.draw.rect(tex, (48, 44, 52), (W(PX - 14), W(PY - 14), W(RW + 28), W(RL + 28)), border_radius=W(CR + 12))
+    for y0 in (PY + 140, PY + 212):
+        pygame.draw.rect(tex, (70, 70, 90), (W(PX + RW + 2), W(y0), W(10), W(48)))
+        pygame.draw.rect(tex, (110, 80, 50), (W(PX + RW + 5), W(y0 + 2), W(5), W(44)))
+        for yy in range(y0 + 4, y0 + 46, 4):
+            pygame.draw.rect(tex, (60, 60, 70), (W(PX + RW + 6), W(yy), W(3), W(2)))
     # glace
-    ice = pygame.Surface((RW, RL), pygame.SRCALPHA)
+    ice = pygame.Surface((W(RW), W(RL)), pygame.SRCALPHA)
     ice.fill((226, 238, 248, 255))
-    for _ in range(1400):
-        x, y = rnd.randrange(RW), rnd.randrange(RL)
-        ice.set_at((x, y), (236, 244, 252) if rnd.random() < 0.6 else (212, 226, 240))
-    for _ in range(60):
-        x, y = rnd.randrange(RW), rnd.randrange(RL)
+    for _ in range(9000):
+        x, y = rnd.randrange(W(RW)), rnd.randrange(W(RL))
+        ice.set_at((x, y), (238, 245, 252) if rnd.random() < 0.6 else (212, 226, 240))
+    for _ in range(260):
+        x, y = rnd.randrange(W(RW)), rnd.randrange(W(RL))
         a = rnd.uniform(0, math.pi)
-        L = rnd.uniform(4, 14)
-        pygame.draw.line(ice, (214, 228, 242), (x, y), (x + math.cos(a) * L, y + math.sin(a) * L))
+        Ln = rnd.uniform(8, 50)
+        pygame.draw.line(ice, (214, 228, 242), (x, y), (x + math.cos(a) * Ln, y + math.sin(a) * Ln))
     RED, BLUE = (206, 40, 48), (40, 80, 200)
-    # logo au centre
-    if logo_team is not None and ad_font is not None:
+    P = lambda x, y: (W(x), W(y))
+    if logo_team is not None:
         T = TEAMS[logo_team]
-        lg = ad_font.render(T['ab'], False, mix(T['c1'], (226, 238, 248), 0.45))
-        lg = pygame.transform.scale(lg, (lg.get_width() * 2, lg.get_height() * 2))
-        ice.blit(lg, (CX - lg.get_width() / 2, RL / 2 - lg.get_height() / 2))
-    # zones de but : enclave et trapèze
+        f = pygame.font.Font(None, 30 * k)
+        lg = f.render(T['ab'], True, mix(T['c1'], (226, 238, 248), 0.45))
+        ice.blit(lg, (W(CX) - lg.get_width() / 2, W(RL / 2) - lg.get_height() / 2))
     for e in (0, 1):
         gy = goal_y(e)
         ii = into(e)
-        pts = [(CX + math.cos(a) * 12, gy + ii * math.sin(a) * 12) for a in [k * math.pi / 16 for k in range(17)]]
+        pts = [P(CX + math.cos(a) * 12, gy + ii * math.sin(a) * 12) for a in [kk * math.pi / 32 for kk in range(33)]]
         pygame.draw.polygon(ice, (150, 196, 240), pts)
-        pygame.draw.lines(ice, RED, False, pts)
-        yb = 0 if e == 0 else RL - 1
-        pygame.draw.line(ice, RED, (CX - 11, gy), (CX - 15, yb))
-        pygame.draw.line(ice, RED, (CX + 11, gy), (CX + 15, yb))
-        pygame.draw.line(ice, RED, (0, gy), (RW, gy))
-    # lignes bleues et ligne rouge
+        pygame.draw.lines(ice, RED, False, pts, 2)
+        for sx in (-1, 1):
+            pygame.draw.line(ice, RED, P(CX + sx * 4, gy + ii * 9), P(CX + sx * 4, gy + ii * 7.5), 2)
+        yb = 0 if e == 0 else RL - 0.5
+        pygame.draw.line(ice, RED, P(CX - 11, gy), P(CX - 15, yb), 2)
+        pygame.draw.line(ice, RED, P(CX + 11, gy), P(CX + 15, yb), 2)
+        pygame.draw.line(ice, RED, P(0, gy), P(RW, gy), 2)
     for by in (BL_TOP, BL_BOT):
-        pygame.draw.rect(ice, BLUE, (0, by - 1, RW, 3))
-    pygame.draw.rect(ice, RED, (0, RL // 2 - 1, RW, 3))
-    for x in range(2, RW, 8):
-        pygame.draw.rect(ice, (240, 240, 240), (x, RL // 2, 3, 1))
-    # cercles de mise au jeu
-    pygame.draw.circle(ice, BLUE, (int(CX), RL // 2), 30, 1)
-    pygame.draw.circle(ice, BLUE, (int(CX), RL // 2), 2)
+        pygame.draw.rect(ice, BLUE, (0, W(by - 1), W(RW), W(2)))
+    pygame.draw.rect(ice, RED, (0, W(RL / 2 - 1), W(RW), W(2)))
+    for x in range(2, RW, 6):
+        pygame.draw.rect(ice, (236, 236, 240), (W(x), W(RL / 2) - 1, W(2.4), 2))
+    pygame.draw.circle(ice, BLUE, P(CX, RL / 2), W(30), 2)
+    pygame.draw.circle(ice, BLUE, P(CX, RL / 2), W(1.5))
     for (x, y) in FO_DOTS:
-        pygame.draw.circle(ice, RED, (int(x), int(y)), 30, 1)
-        pygame.draw.circle(ice, RED, (int(x), int(y)), 3)
+        pygame.draw.circle(ice, RED, P(x, y), W(30), 2)
+        pygame.draw.circle(ice, RED, P(x, y), W(3))
+        pygame.draw.rect(ice, (236, 236, 240), (W(x - 2), W(y) - 1, W(4), 3))
         for sx in (-1, 1):
             for sy in (-1, 1):
-                pygame.draw.line(ice, RED, (x + sx * 29, y + sy * 3), (x + sx * 33, y + sy * 3))
-                pygame.draw.line(ice, RED, (x + sx * 4, y + sy * 6), (x + sx * 4, y + sy * 10))
+                pygame.draw.line(ice, RED, P(x + sx * 29.5, y + sy * 3), P(x + sx * 33, y + sy * 3), 2)
+                pygame.draw.line(ice, RED, P(x + sx * 4, y + sy * 6), P(x + sx * 4, y + sy * 10), 2)
+                pygame.draw.line(ice, RED, P(x + sx * 4, y + sy * 6), P(x + sx * 8, y + sy * 6), 2)
     for (x, y) in ((CX - 44, 162), (CX + 44, 162), (CX - 44, 238), (CX + 44, 238)):
-        pygame.draw.circle(ice, RED, (int(x), int(y)), 3)
-    # découpe aux coins arrondis
-    m = pygame.Surface((RW, RL), pygame.SRCALPHA)
-    pygame.draw.rect(m, (255, 255, 255, 255), (0, 0, RW, RL), border_radius=CR)
+        pygame.draw.circle(ice, RED, P(x, y), W(3))
+    m = pygame.Surface((W(RW), W(RL)), pygame.SRCALPHA)
+    pygame.draw.rect(m, (255, 255, 255, 255), (0, 0, W(RW), W(RL)), border_radius=W(CR))
     ice.blit(m, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
-    tex.blit(ice, (PX, PY))
+    tex.blit(ice, P(PX, PY))
     tex.set_at((0, 0), (26, 28, 40))     # couleur de remplissage quand la texture pivote
     return tex
 
@@ -1762,9 +1833,9 @@ class Match:
             for t in (0, 1):
                 if s.ctrl[t] is p and s.humans[t] is not None and s.state != 'over':
                     col = s.ctrl_color(t)
-                    rw, rh = w + 8, w * 0.5 + 4
-                    pygame.draw.ellipse(surf, (16, 16, 26), (x - rw / 2 - 1, y - rh / 2 - 1, rw + 2, rh + 2), 4)
-                    pygame.draw.ellipse(surf, col, (x - rw / 2, y - rh / 2, rw, rh), 2)
+                    rw, rh = w + 6 * Q, w * 0.5 + 4 * Q
+                    pygame.draw.ellipse(surf, (16, 16, 26), (x - rw / 2 - 2, y - rh / 2 - 2, rw + 4, rh + 4), Q + 3)
+                    pygame.draw.ellipse(surf, col, (x - rw / 2, y - rh / 2, rw, rh), Q)
             items.append((fw, 0, p, pr))
         for e in (0, 1):
             pr = v.proj(CX, goal_y(e) - into(e) * 3)
@@ -1798,7 +1869,7 @@ class Match:
         sk = 13.0 if p.poke_t > 0 else 9.0
         if p.stun <= 0 and not p.goalie:
             if not stick_front: s.draw_stick(surf, v, p, sc, k=sk)
-        surf.blit(img, (int(x - img.get_width() / 2), int(y - img.get_height() + 2 * sc / S_MID)))
+        surf.blit(img, (int(x - img.get_width() / 2), int(y - img.get_height() + 2 * Q * sc / S_MID)))
         if p.stun <= 0:
             if not p.goalie and stick_front: s.draw_stick(surf, v, p, sc, k=sk)
             if p.goalie:
@@ -1807,12 +1878,14 @@ class Match:
         for t in (0, 1):
             if s.ctrl[t] is p and s.humans[t] is not None and s.state != 'over':
                 col = s.ctrl_color(t)
-                ty = y - img.get_height() - 3
-                pygame.draw.polygon(surf, col, [(x - 3, ty - 4), (x + 3, ty - 4), (x, ty)])
+                ty = y - img.get_height() - 3 * Q
+                tri = [(x - 3 * Q, ty - 4 * Q), (x + 3 * Q, ty - 4 * Q), (x, ty)]
+                pygame.draw.polygon(surf, (16, 16, 26), tri, 0)
+                pygame.draw.polygon(surf, col, [(x - 3 * Q + 2, ty - 4 * Q + 1), (x + 3 * Q - 2, ty - 4 * Q + 1), (x, ty - 2)])
                 if p.charge >= 0:
-                    w = 18
-                    pygame.draw.rect(surf, (20, 20, 30), (x - w / 2 - 1, ty - 9, w + 2, 4))
-                    pygame.draw.rect(surf, mix((80, 220, 80), (240, 60, 40), p.charge), (x - w / 2, ty - 8, w * p.charge, 2))
+                    w = 18 * Q
+                    pygame.draw.rect(surf, (20, 20, 30), (x - w / 2 - 2, ty - 9 * Q, w + 4, 4 * Q))
+                    pygame.draw.rect(surf, mix((80, 220, 80), (240, 60, 40), p.charge), (x - w / 2, ty - 9 * Q + 2, w * p.charge, 4 * Q - 4))
 
     def ctrl_color(s, t):
         """Rouge pour le joueur 1, cyan pour le joueur 2."""
@@ -1826,19 +1899,22 @@ class Match:
         b = v.proj(bx, by)
         e = v.proj(bx - sn * 2.6, by + c * 2.6)
         if not a or not b or not e: return
-        wd = max(1, int(sc * 0.75))
-        pygame.draw.line(surf, (70, 46, 28), (a[0], a[1] - hz * a[2]), (b[0], b[1]), wd)
-        pygame.draw.line(surf, (24, 24, 30), (b[0], b[1]), (e[0], e[1]), wd + 1)
+        wd = max(2, int(sc * 0.4))
+        top = (a[0], a[1] - hz * a[2])
+        pygame.draw.line(surf, (24, 18, 14), top, (b[0], b[1]), wd + 2)
+        pygame.draw.line(surf, (150, 104, 60), top, (b[0], b[1]), wd)
+        pygame.draw.line(surf, (24, 24, 30), (b[0], b[1]), (e[0], e[1]), wd + 2)
+        pygame.draw.line(surf, (236, 236, 240), lerp_pt(b, e, 0.3), lerp_pt(b, e, 0.8), max(1, wd - 1))
 
-    def draw_puck(s, surf, v, pr):
+    def draw_puck(s, surf, v, pr):  # noqa
         pk = s.puck
         x, y, sc, fw = pr
-        w = max(3, int(sc * 2.4))
-        h = max(2, int(w * 0.55))
-        pygame.draw.ellipse(surf, (140, 156, 176), (x - w / 2, y - h / 2 + 1, w, h))
+        w = max(3 * Q, int(sc * 2.4))
+        h = max(2 * Q, int(w * 0.55))
+        pygame.draw.ellipse(surf, (140, 156, 176), (x - w / 2, y - h / 2 + Q, w, h))
         yz = y - pk.z * sc
-        pygame.draw.ellipse(surf, (14, 14, 18), (x - w / 2, yz - h / 2 - 1, w, h))
-        if pk.z > 1.5: pygame.draw.line(surf, (60, 60, 70), (x - w / 2, yz - 1), (x + w / 2, yz - 1))
+        pygame.draw.ellipse(surf, (14, 14, 18), (x - w / 2, yz - h / 2 - Q, w, h + 2))
+        pygame.draw.ellipse(surf, (54, 54, 64), (x - w / 2 + 2, yz - h / 2 - Q, w - 4, h - 2), 1)
 
     def skater_img(s, kit, d, frame, num):
         if d <= 4: return skater_sprite(kit, d, frame, num if d in (0, 1) else None)
@@ -1858,62 +1934,66 @@ class Match:
         app = s.app
         sw = app.sw
         fs, fm = app.font_s, app.font_m
-        # tableau
         T0, T1 = TEAMS[s.ti[0]], TEAMS[s.ti[1]]
-        x0 = 5
-        pygame.draw.rect(surf, (12, 14, 22), (x0, 4, 132, 15))
-        pygame.draw.rect(surf, (90, 100, 130), (x0, 4, 132, 15), 1)
-        pygame.draw.rect(surf, s.kits[0]['j'], (x0 + 2, 6, 4, 11))
-        pygame.draw.rect(surf, s.kits[1]['j'], (x0 + 46, 6, 4, 11))
-        app.text(surf, T0['ab'], fs, (x0 + 8, 7), (235, 235, 245))
-        app.text(surf, str(s.score[0]), fs, (x0 + 34, 7), (255, 230, 90))
-        app.text(surf, T1['ab'], fs, (x0 + 52, 7), (235, 235, 245))
-        app.text(surf, str(s.score[1]), fs, (x0 + 78, 7), (255, 230, 90))
+        # tableau
+        x0, y0, h = 5 * Q, 4 * Q, 16 * Q
         per = app.tr('ot') if s.period > 3 else app.tr('per')(s.period)
         cl = max(0, int(math.ceil(s.clock)))
-        app.text(surf, '%s %d:%02d' % (per, cl // 60, cl % 60), fs, (x0 + 90, 7), (200, 220, 255))
+        cells = [(T0['ab'], s.kits[0]['j'], (235, 235, 245)), (str(s.score[0]), None, (255, 230, 90)),
+                 (T1['ab'], s.kits[1]['j'], (235, 235, 245)), (str(s.score[1]), None, (255, 230, 90)),
+                 ('%s %d:%02d' % (per, cl // 60, cl % 60), None, (200, 220, 255))]
+        widths = [fs.size(t)[0] + (9 * Q if c else 5 * Q) for t, c, _ in cells]
+        W = sum(widths) + 4 * Q
+        pygame.draw.rect(surf, (12, 14, 22), (x0, y0, W, h), border_radius=2 * Q)
+        pygame.draw.rect(surf, (90, 100, 130), (x0, y0, W, h), 2, border_radius=2 * Q)
+        x = x0 + 3 * Q
+        for (t, c, col), wd in zip(cells, widths):
+            if c:
+                pygame.draw.rect(surf, c, (x, y0 + 3 * Q, 3 * Q, h - 6 * Q))
+                pygame.draw.rect(surf, (16, 16, 26), (x, y0 + 3 * Q, 3 * Q, h - 6 * Q), 1)
+                app.text(surf, t, fs, (x + 5 * Q, y0 + h / 2), col, anchor='midleft')
+            else:
+                app.text(surf, t, fs, (x + 1 * Q, y0 + h / 2), col, anchor='midleft')
+            x += wd
         if s.cfg['radar']: s.draw_radar(surf)
-        # message
         if s.msg_t > 0 and s.msg:
             if s.msg == 'goal':
                 k = s.msg_t
-                big = app.tr('goal')
                 col = (255, 220, 40) if int(k * 8) % 2 else (255, 255, 255)
-                app.text(surf, big, app.font_b, (sw / 2, 62), col, center=True, shadow=True)
+                app.text(surf, app.tr('goal'), app.font_b, (sw / 2, 62 * Q), col, center=True, shadow=True)
                 g = s.goal_info
                 if g and g[1] is not None:
                     line = '%s  #%d %s' % (TEAMS[s.ti[g[0]]]['ab'], g[1].num, g[1].name)
-                    app.text(surf, line, fm, (sw / 2, 92), (255, 255, 255), center=True, shadow=True)
+                    app.text(surf, line, fm, (sw / 2, 90 * Q), (255, 255, 255), center=True, shadow=True)
                     if g[2]:
-                        app.text(surf, app.tr('ast').format(', '.join(q.name for q in g[2])), fs, (sw / 2, 106), (220, 230, 255), center=True, shadow=True)
+                        app.text(surf, app.tr('ast').format(', '.join(q.name for q in g[2])), fs, (sw / 2, 104 * Q),
+                                 (220, 230, 255), center=True, shadow=True)
             else:
-                app.text(surf, app.tr(s.msg), fm, (sw / 2, 70), (255, 255, 255), center=True, shadow=True)
-        if s.state == 'faceoff' and s.st < 0.9:
-            pass
+                app.text(surf, app.tr(s.msg), fm, (sw / 2, 70 * Q), (255, 255, 255), center=True, shadow=True)
 
     def draw_radar(s, surf):
         sw = s.app.sw
         side = abs(math.sin(s.cam_tgt)) > 0.7
-        w, h = (64, 27) if side else (26, 60)
-        x0, y0 = sw - w - 5, 4
+        w, h = (64 * Q, 27 * Q) if side else (26 * Q, 60 * Q)
+        x0, y0 = sw - w - 5 * Q, 4 * Q
         flip = abs(angdiff(s.cam_yaw, 0)) > math.pi / 2
-        pygame.draw.rect(surf, (14, 16, 26), (x0 - 1, y0 - 1, w + 2, h + 2))
-        pygame.draw.rect(surf, (200, 214, 230), (x0, y0, w, h), border_radius=6)
+        pygame.draw.rect(surf, (14, 16, 26), (x0 - 2, y0 - 2, w + 4, h + 4), border_radius=6 * Q + 2)
+        pygame.draw.rect(surf, (200, 214, 230), (x0, y0, w, h), border_radius=6 * Q)
         def m(x, y):
             if side: return x0 + y / RL * w, y0 + (RW - x) / RW * h
             if flip: x, y = RW - x, RL - y
             return x0 + x / RW * w, y0 + y / RL * h
-        for yy, c in ((BL_TOP, (40, 80, 200)), (BL_BOT, (40, 80, 200)), (RL / 2, (206, 40, 48))):
-            a = m(0, yy)
-            b = m(RW, yy)
-            pygame.draw.line(surf, c, a, b)
+        for yy, c in ((BL_TOP, (40, 80, 200)), (BL_BOT, (40, 80, 200)), (RL / 2, (206, 40, 48)), (GL_TOP, (206, 40, 48)), (GL_BOT, (206, 40, 48))):
+            pygame.draw.line(surf, c, m(0 if yy not in (GL_TOP, GL_BOT) else 14, yy), m(RW if yy not in (GL_TOP, GL_BOT) else RW - 14, yy), 2)
+        d = 2 * Q
         for p in s.pl:
             x, y = m(p.x, p.y)
-            pygame.draw.rect(surf, s.kits[p.team]['j'], (x - 1, y - 1, 3, 3))
+            pygame.draw.rect(surf, (16, 16, 26), (x - d, y - d, 2 * d, 2 * d))
+            pygame.draw.rect(surf, s.kits[p.team]['j'], (x - d + 1, y - d + 1, 2 * d - 2, 2 * d - 2))
             if s.ctrl[p.team] is p and s.humans[p.team] is not None:
-                pygame.draw.rect(surf, s.ctrl_color(p.team), (x - 2, y - 2, 5, 5), 1)
+                pygame.draw.rect(surf, s.ctrl_color(p.team), (x - d - 3, y - d - 3, 2 * d + 6, 2 * d + 6), 2)
         x, y = m(s.puck.x, s.puck.y)
-        pygame.draw.rect(surf, (10, 10, 10), (x - 1, y - 1, 2, 2))
+        pygame.draw.circle(surf, (10, 10, 10), (int(x), int(y)), Q)
 
 
 # ============================================================== APPLICATION ET ÉCRANS
@@ -1929,10 +2009,12 @@ class App:
         s.fullscreen = ANDROID
         s.size = size
         s.make_window()
-        s.font_s = pygame.font.Font(None, 14)
-        s.font_m = pygame.font.Font(None, 20)
-        s.font_b = pygame.font.Font(None, 44)
-        s.font_t = pygame.font.Font(None, 56)
+        s.font_s = pygame.font.Font(None, 14 * Q)
+        s.font_l = pygame.font.Font(None, 17 * Q)      # rangées de menu
+        s.font_m = pygame.font.Font(None, 21 * Q)
+        s.font_b = pygame.font.Font(None, 44 * Q)
+        s.font_t = pygame.font.Font(None, 60 * Q)
+        s._voff = {}
         s.clock = pygame.time.Clock()
         s.audio = Audio(s.cfg)
         s.pads = [Pad(), Pad()]
@@ -1971,7 +2053,7 @@ class App:
             asp = max(w, h) / max(1, min(w, h))
         except Exception:
             asp = 16 / 9
-        s.sw = int(clamp(round(SH * asp), 300, 560))
+        s.sw = int(clamp(round(SH * asp), SW_MIN, SW_MAX))
         try:
             flags = pygame.SCALED | (pygame.FULLSCREEN if ANDROID else pygame.RESIZABLE)
             s.screen = pygame.display.set_mode((s.sw, SH), flags)
@@ -1986,48 +2068,65 @@ class App:
     def resize(s):
         if getattr(s, 'scaled', False): return
         W, H = s.screen.get_size()
-        s.sw = int(clamp(round(SH * W / max(1, H)), 300, 560))
+        s.sw = int(clamp(round(SH * W / max(1, H)), SW_MIN, SW_MAX))
         s.surf = pygame.Surface((s.sw, SH))
 
     def loading(s):
         if s.headless: return
         s.surf.fill((10, 12, 20))
-        s.text(s.surf, 'LANCER FRAPPÉ', s.font_b, (s.sw / 2, SH / 2 - 10), (255, 255, 255), center=True)
-        s.text(s.surf, '...', s.font_m, (s.sw / 2, SH / 2 + 22), (160, 180, 220), center=True)
+        s.text(s.surf, 'LANCER FRAPPÉ', s.font_b, (s.sw / 2, SH / 2 - 10 * Q), (255, 255, 255), center=True)
+        s.text(s.surf, '...', s.font_m, (s.sw / 2, SH / 2 + 22 * Q), (160, 180, 220), center=True)
         s.present()
 
     def tr(s, k):
         return TXT[s.cfg['lang']].get(k, k)
 
-    def text(s, surf, t, font, pos, col, center=False, shadow=False, right=False):
+    def voff(s, font):
+        """Décalage vertical entre le centre de l'image du texte et le centre visuel des majuscules."""
+        k = id(font)
+        if k not in s._voff:
+            img = font.render('ÉH', False, (255, 255, 255))
+            r = font.render('H', False, (255, 255, 255)).get_bounding_rect()
+            s._voff[k] = r.centery - img.get_height() / 2
+        return s._voff[k]
+
+    def text(s, surf, t, font, pos, col, center=False, shadow=False, right=False, anchor=None):
+        """anchor : None (coin haut-gauche), 'center', 'midleft', 'midright' ; les ancres « mid » centrent
+        verticalement sur les majuscules, pas sur la boîte de la police."""
         img = font.render(t, False, col)
         x, y = pos
-        if center: x -= img.get_width() / 2; y -= img.get_height() / 2
+        if center: anchor = 'center'
+        if anchor:
+            y -= img.get_height() / 2 + s.voff(font)
+            if anchor == 'center': x -= img.get_width() / 2
+            elif anchor == 'midright': x -= img.get_width()
         elif right: x -= img.get_width()
         if shadow:
             sh = font.render(t, False, (10, 10, 16))
-            for dx, dy in ((1, 1), (-1, 1), (1, -1), (-1, -1), (0, 2)):
+            o = Q - 1
+            for dx, dy in ((o, o), (-o, o), (o, -o), (-o, -o), (0, o + 1)):
                 surf.blit(sh, (x + dx, y + dy))
         surf.blit(img, (x, y))
         return img.get_width()
 
     def make_ads(s):
         out = []
-        f = pygame.font.Font(None, 16)
+        f = pygame.font.Font(None, 16 * Q)
         for t, bg, fg in ADS:
-            img = f.render(t, False, fg)
-            a = pygame.Surface((max(60, img.get_width() + 10), 12))
+            img = f.render(t, True, fg, bg)
+            a = pygame.Surface((max(60 * Q, img.get_width() + 10 * Q), 12 * Q))
             a.fill(bg)
-            a.blit(img, ((a.get_width() - img.get_width()) // 2, 1))
+            pygame.draw.rect(a, shade(bg, 0.7), (0, 0, a.get_width(), a.get_height()), 2)
+            a.blit(img, ((a.get_width() - img.get_width()) // 2, (a.get_height() - img.get_height()) // 2 + 2))
             out.append(a)
         return out
 
     def set_rink(s, logo):
-        s.tex = build_rink(logo, s.font_m).convert()
-        s.rot = {0: (s.tex, s.tex.get_width() / 2, s.tex.get_height() / 2),
-                 180: None}
-        r = pygame.transform.rotate(s.tex, 180)
-        s.rot[180] = (r, r.get_width() / 2, r.get_height() / 2)
+        s.tex = build_rink(logo).convert()
+        s.rot = {0: (s.tex, s.tex.get_width() / 2, s.tex.get_height() / 2)}
+        for a in (90, 180):
+            r = pygame.transform.rotate(s.tex, a)
+            s.rot[a] = (r, r.get_width() / 2, r.get_height() / 2)
         s.rot_last = None
 
     def sprite(s, key, maker, q):
@@ -2046,8 +2145,7 @@ class App:
         dst.fill((26, 28, 40))
         deg = math.degrees(v.yaw) % 360
         dq = round(deg) % 360
-        if dq == 0: rs = s.rot[0]
-        elif dq == 180: rs = s.rot[180]
+        if dq in s.rot: rs = s.rot[dq]
         else:
             if s.rot_last and s.rot_last[0] == dq: rs = s.rot_last[1]
             else:
@@ -2056,7 +2154,7 @@ class App:
                 s.rot_last = (dq, rs)
         rot, rcx, rcy = rs
         a = math.radians(dq)
-        tx, ty = v.px + PX - TW / 2, v.py + PY - TH / 2
+        tx, ty = (v.px + PX - TW / 2) * TQ, (v.py + PY - TH / 2) * TQ
         c, sn = math.cos(a), math.sin(a)
         prx = rcx + tx * c + ty * sn
         pry = rcy - tx * sn + ty * c
@@ -2065,18 +2163,18 @@ class App:
         scale = pygame.transform.scale
         blit = dst.blit
         for (a0, n, fwt, fwb, sc) in BANDS:
-            iy0 = int(pry - fwt)
-            iy1 = int(pry - fwb)
+            iy0 = int(pry - fwt * TQ)
+            iy1 = int(pry - fwb * TQ)
             if iy1 <= iy0: iy1 = iy0 + 1
             if iy0 < 0 or iy1 > H: continue
-            half = cx / sc
+            half = cx / sc * TQ
             x0 = prx - half
             cx0 = max(0, int(x0))
             cx1 = min(W, int(prx + half) + 1)
             if cx1 - cx0 < 1: continue
             sub = rot.subsurface((cx0, iy0, cx1 - cx0, iy1 - iy0))
-            dx0 = (cx0 - x0) * sc
-            dw = (cx1 - cx0) * sc
+            dx0 = (cx0 - x0) * sc / TQ
+            dw = (cx1 - cx0) * sc / TQ
             blit(scale(sub, (max(1, int(dw) + 1), n)), (int(dx0), a0))
 
     def draw_walls(s, dst, v):
@@ -2090,7 +2188,7 @@ class App:
             if not inner:
                 s._rails.append((pa, pb))
                 continue
-            if max(pa[0], pb[0]) < -4 or min(pa[0], pb[0]) > v.sw + 4: continue
+            if max(pa[0], pb[0]) < -4 * Q or min(pa[0], pb[0]) > v.sw + 4 * Q: continue
             lit = 0.82 + 0.18 * abs(ny)
             for (z0, z1, col) in ((0, 1.3, (226, 192, 40)), (1.3, WALL_H - 0.9, (236, 236, 240)), (WALL_H - 0.9, WALL_H, (70, 90, 140))):
                 c = shade(col, lit)
@@ -2106,7 +2204,7 @@ class App:
             if not pa or not pb: continue
             if pb[0] < pa[0]: pa, pb = pb, pa
             L_ = math.hypot(bx - ax, by - ay)
-            if pb[0] - pa[0] >= max(6, 0.55 * L_ * (pa[2] + pb[2]) / 2):     # pas de pub vue de profil
+            if pb[0] - pa[0] >= max(6 * Q, 0.55 * L_ * (pa[2] + pb[2]) / 2):     # pas de pub vue de profil
                 sc = (pa[2] + pb[2]) / 2
                 h = (WALL_H - 2.6) * sc
                 yb = (pa[1] + pb[1]) / 2 - 1.5 * sc
@@ -2115,7 +2213,7 @@ class App:
 
     def draw_rails(s, dst, v):
         for pa, pb in getattr(s, '_rails', []):
-            pygame.draw.line(dst, (70, 90, 140), (pa[0], pa[1] - WALL_H * pa[2]), (pb[0], pb[1] - WALL_H * pb[2]), 2)
+            pygame.draw.line(dst, (70, 90, 140), (pa[0], pa[1] - WALL_H * pa[2]), (pb[0], pb[1] - WALL_H * pb[2]), 2 * Q)
 
     def draw_net(s, dst, v, e):
         gy = goal_y(e)
@@ -2142,13 +2240,13 @@ class App:
             L(lp(ML, MLt, t), lp(BL, BLt, t))
             L(lp(MR, MRt, t), lp(BR, BRt, t))
         red = (214, 34, 40)
-        w = max(1, int(ml[2] * 0.9))
-        L(ML, BL, red, 1)
-        L(BL, BR, red, 1)
-        L(BR, MR, red, 1)
-        L(ML, MLt, red, w + 2)
-        L(MR, MRt, red, w + 2)
-        L(MLt, MRt, red, w + 2)
+        w = max(3, int(ml[2] * 0.55))
+        L(ML, BL, red, 2)
+        L(BL, BR, red, 2)
+        L(BR, MR, red, 2)
+        for a, b in ((ML, MLt), (MR, MRt), (MLt, MRt)):
+            L(a, b, (90, 14, 18), w + 2)
+            L(a, b, red, w)
 
     # ---------------------------------------------------------- entrées
     def add_joy(s, j):
@@ -2228,7 +2326,8 @@ class App:
 
     def touch_btns(s):
         sw = s.sw
-        return {'b': (sw - 34, SH - 58, 22), 'a': (sw - 82, SH - 30, 19), 'c': (sw - 96, SH - 80, 15), 'pause': (sw - 50, 14, 11)}
+        return {'b': (sw - 34 * Q, SH - 58 * Q, 22 * Q), 'a': (sw - 82 * Q, SH - 30 * Q, 19 * Q), 'c': (sw - 96 * Q, SH - 80 * Q, 15 * Q),
+                'pause': (sw - 88 * Q, 16 * Q, 11 * Q)}
 
     def touch_event(s, e):
         x, y = s.tpos(e)
@@ -2236,9 +2335,9 @@ class App:
             s.touch_on = True
             role = None
             for k, (bx, by, r) in s.touch_btns().items():
-                if math.hypot(x - bx, y - by) < r + 9: role = k
+                if math.hypot(x - bx, y - by) < r + 9 * Q: role = k
             if role is None:
-                role = 'stick' if x < s.sw * 0.5 else ('b' if x > s.sw - 60 else 'a')
+                role = 'stick' if x < s.sw * 0.5 else ('b' if x > s.sw - 60 * Q else 'a')
             s.touch[e.finger_id] = [role, x, y, x, y]
         elif e.type == pygame.FINGERMOTION and e.finger_id in s.touch:
             s.touch[e.finger_id][3:5] = [x, y]
@@ -2250,7 +2349,7 @@ class App:
         a = b = p = c = False
         for role, ox, oy, cx, cy in s.touch.values():
             if role == 'stick':
-                dx, dy = (cx - ox) / 20, (cy - oy) / 20
+                dx, dy = (cx - ox) / (20 * Q), (cy - oy) / (20 * Q)
                 m = math.hypot(dx, dy)
                 if m > 1: dx, dy = dx / m, dy / m
                 x, y = dx, dy
@@ -2272,11 +2371,12 @@ class App:
         lab.update(c='CHANGE' if fr else 'SWITCH', pause='II')
         for k, (bx, by, r) in s.touch_btns().items():
             pygame.draw.circle(ov, (255, 255, 255, 120 if k in held else 55), (int(bx), int(by)), r)
-            pygame.draw.circle(ov, (255, 255, 255, 150), (int(bx), int(by)), r, 1)
+            pygame.draw.circle(ov, (255, 255, 255, 160), (int(bx), int(by)), r, 2)
         for t in s.touch.values():
             if t[0] == 'stick':
-                pygame.draw.circle(ov, (255, 255, 255, 50), (int(t[1]), int(t[2])), 22)
-                pygame.draw.circle(ov, (255, 255, 255, 130), (int(t[3]), int(t[4])), 9)
+                pygame.draw.circle(ov, (255, 255, 255, 50), (int(t[1]), int(t[2])), 22 * Q)
+                pygame.draw.circle(ov, (255, 255, 255, 120), (int(t[1]), int(t[2])), 22 * Q, 2)
+                pygame.draw.circle(ov, (255, 255, 255, 140), (int(t[3]), int(t[4])), 9 * Q)
         surf.blit(ov, (0, 0))
         for k, (bx, by, r) in s.touch_btns().items():
             s.text(surf, lab[k], s.font_s, (bx, by), (20, 20, 30), center=True)
@@ -2395,34 +2495,60 @@ class Menu:
 
     def update(s, dt): s.t += dt
 
-    def draw_list(s, surf, y0, gap=16, w=230):
+    def draw_list(s, surf, y0, gap, w):
+        """Rangées de menu (coordonnées en pixels fins) : y0 = haut de la première rangée."""
         app = s.app
         s.rects = []
-        for i, (k, lab, val) in enumerate(s.items()):
-            y = y0 + i * gap
-            r = pygame.Rect(app.sw / 2 - w / 2, y - 7, w, gap - 2)
+        it = s.items()
+        rh = gap - 3 * Q
+        pad = 8 * Q
+        panel = pygame.Rect(0, 0, w + 12 * Q, gap * len(it) + 9 * Q)
+        panel.midtop = (app.sw / 2, y0 - 6 * Q)
+        bg = pygame.Surface(panel.size, pygame.SRCALPHA)
+        pygame.draw.rect(bg, (8, 12, 28, 190), bg.get_rect(), border_radius=4 * Q)
+        pygame.draw.rect(bg, (90, 110, 160, 200), bg.get_rect(), 2, border_radius=4 * Q)
+        surf.blit(bg, panel.topleft)
+        f = app.font_l
+        for i, (k, lab, val) in enumerate(it):
+            r = pygame.Rect(0, 0, w, rh)
+            r.midtop = (app.sw / 2, y0 + i * gap)
             s.rects.append(r)
             on = i == s.sel
             if on:
-                pygame.draw.rect(surf, (20, 30, 60), r)
-                pygame.draw.rect(surf, (255, 220, 40), r, 1)
+                pygame.draw.rect(surf, (28, 44, 92), r, border_radius=3 * Q)
+                pygame.draw.rect(surf, (255, 220, 40), r, 2, border_radius=3 * Q)
             col = (255, 230, 90) if on else (225, 230, 245)
+            cy = r.centery
             if val is None:
-                app.text(surf, lab, app.font_m, (app.sw / 2, y), col, center=True, shadow=True)
+                app.text(surf, lab, f, (r.centerx, cy), col, anchor='center', shadow=True)
             else:
-                app.text(surf, lab, app.font_s, (r.x + 6, y - 4), col, shadow=True)
-                app.text(surf, '< %s >' % val if (on or app.touch_on) else val, app.font_s, (r.right - 6, y - 4), col, right=True, shadow=True)
+                app.text(surf, lab, f, (r.x + pad, cy), col, anchor='midleft', shadow=True)
+                if on or app.touch_on:
+                    aw = f.size('>')[0]
+                    app.text(surf, '>', f, (r.right - pad, cy), col, anchor='midright', shadow=True)
+                    vx = r.right - pad - aw - 5 * Q
+                    vw = app.text(surf, val, f, (vx, cy), col, anchor='midright', shadow=True)
+                    app.text(surf, '<', f, (vx - vw - 5 * Q, cy), col, anchor='midright', shadow=True)
+                else:
+                    app.text(surf, val, f, (r.right - pad, cy), col, anchor='midright', shadow=True)
+
+    def list_w(s, frac, cap):
+        return int(min(s.app.sw * frac, cap * Q))
 
     def backdrop(s, surf):
         app = s.app
-        v = View(s.t * 0.12, CX + math.sin(s.t * 0.2) * 20, RL / 2 + math.cos(s.t * 0.15) * 80, app.sw)
+        v = View(math.pi / 2, 52, RL / 2 + math.sin(s.t * 0.12) * 120, app.sw)
         app.draw_floor(surf, v)
         app.draw_walls(surf, v)
         for e in (0, 1):
             app.draw_net(surf, v, e)
-        dark = pygame.Surface((app.sw, SH), pygame.SRCALPHA)
-        dark.fill((8, 10, 24, 120))
-        surf.blit(dark, (0, 0))
+        if getattr(s, '_shade', None) is None or s._shade.get_width() != app.sw:
+            s._shade = pygame.Surface((app.sw, SH), pygame.SRCALPHA)
+            s._shade.fill((8, 10, 24, 135))
+            top = 34 * Q
+            for y in range(top):     # bandeau sombre en haut : les titres ne se perdent pas sur les pubs
+                pygame.draw.line(s._shade, (8, 10, 24, int(135 + 100 * (1 - y / top))), (0, y), (app.sw, y))
+        surf.blit(s._shade, (0, 0))
 
 
 class Title(Menu):
@@ -2455,11 +2581,11 @@ class Title(Menu):
     def draw(s, surf):
         app = s.app
         s.backdrop(surf)
-        y = 40 + math.sin(s.t * 2) * 2
+        y = 38 * Q + math.sin(s.t * 2) * 2 * Q
         app.text(surf, app.tr('title'), app.font_t, (app.sw / 2, y), (255, 214, 40), center=True, shadow=True)
-        app.text(surf, app.tr('sub'), app.font_m, (app.sw / 2, y + 26), (190, 220, 255), center=True, shadow=True)
-        s.draw_list(surf, 104, 19)
-        app.text(surf, 'v' + VERSION, app.font_s, (app.sw - 4, SH - 12), (120, 130, 160), right=True)
+        app.text(surf, app.tr('sub'), app.font_m, (app.sw / 2, y + 33 * Q), (190, 220, 255), center=True, shadow=True)
+        s.draw_list(surf, 94 * Q, 21 * Q, s.list_w(0.6, 230))
+        app.text(surf, 'v' + VERSION, app.font_s, (app.sw - 5 * Q, SH - 7 * Q), (140, 150, 180), anchor='midright', shadow=True)
 
 
 class Setup(Menu):
@@ -2514,7 +2640,7 @@ class Setup(Menu):
         s.backdrop(surf)
         tr = app.tr
         ttl = {1: tr('play1'), 2: tr('play2'), 0: tr('demo')}[s.mode]
-        app.text(surf, ttl, app.font_m, (app.sw / 2, 18), (255, 214, 40), center=True, shadow=True)
+        app.text(surf, ttl, app.font_m, (app.sw / 2, 13 * Q), (255, 214, 40), center=True, shadow=True)
         # aperçu des chandails
         for i, k in enumerate(('home', 'away')):
             ti = app.cfg[k]
@@ -2523,13 +2649,17 @@ class Setup(Menu):
             img = app.spr.get(key)
             if img is None:
                 b = skater_sprite(kit, 4, 0)
-                img = app.spr[key] = pygame.transform.scale(b, (b.get_width() * 2, b.get_height() * 2))
-            x = app.sw / 2 + (-1 if i == 0 else 1) * 80
-            surf.blit(img, (x - img.get_width() / 2, 30))
+                img = app.spr[key] = pygame.transform.scale(b, (int(b.get_width() * 1.45), int(b.get_height() * 1.45)))
+            sg = -1 if i == 0 else 1
+            x = app.sw / 2 + sg * 46 * Q
+            surf.blit(img, (x - img.get_width() / 2, 22 * Q))
             lab = tr('you') if (s.mode == 1 and i == 0) else tr('cpu') if s.mode != 2 else tr('p1' if i == 0 else 'p2')
-            app.text(surf, lab, app.font_s, (x, 92), (255, 255, 255), center=True, shadow=True)
-        app.text(surf, 'VS', app.font_b, (app.sw / 2, 60), (255, 255, 255), center=True, shadow=True)
-        s.draw_list(surf, 112, 17, 260)
+            tx = x + sg * (img.get_width() / 2 + 6 * Q)
+            anc = 'midright' if i == 0 else 'midleft'
+            app.text(surf, TEAMS[ti]['ab'], app.font_m, (tx, 34 * Q), (255, 255, 255), anchor=anc, shadow=True)
+            app.text(surf, lab, app.font_s, (tx, 48 * Q), (255, 214, 40), anchor=anc, shadow=True)
+        app.text(surf, 'VS', app.font_b, (app.sw / 2, 41 * Q), (255, 255, 255), center=True, shadow=True)
+        s.draw_list(surf, 76 * Q, 21 * Q, s.list_w(0.78, 300))
 
 
 class Settings(Menu):
@@ -2576,8 +2706,8 @@ class Settings(Menu):
             surf.blit(dark, (0, 0))
         else:
             s.backdrop(surf)
-        app.text(surf, app.tr('settings'), app.font_m, (app.sw / 2, 20), (255, 214, 40), center=True, shadow=True)
-        s.draw_list(surf, 50, 18, 270)
+        app.text(surf, app.tr('settings'), app.font_m, (app.sw / 2, 14 * Q), (255, 214, 40), center=True, shadow=True)
+        s.draw_list(surf, 32 * Q, 21 * Q, s.list_w(0.78, 300))
         fr = app.cfg['lang'] == 'fr'
         if app.cfg['cam'] == 'zone':
             msg = ('La caméra pivote quand la rondelle franchit une ligne bleue' if fr
@@ -2587,7 +2717,7 @@ class Settings(Menu):
                    else 'TV side view: the nets are left and right')
         else:
             msg = 'Vue verticale classique, sans pivot' if fr else 'Classic vertical view, no flip'
-        app.text(surf, msg, app.font_s, (app.sw / 2, SH - 14), (180, 200, 235), center=True, shadow=True)
+        app.text(surf, msg, app.font_s, (app.sw / 2, SH - 10 * Q), (180, 200, 235), center=True, shadow=True)
 
 
 class MatchScene:
@@ -2671,18 +2801,19 @@ class MatchScene:
             dark = pygame.Surface((app.sw, SH), pygame.SRCALPHA)
             dark.fill((8, 10, 24, 170))
             surf.blit(dark, (0, 0))
-            app.text(surf, app.tr('pause'), app.font_b, (app.sw / 2, 34), (255, 214, 40), center=True, shadow=True)
+            app.text(surf, app.tr('pause'), app.font_b, (app.sw / 2, 26 * Q), (255, 214, 40), center=True, shadow=True)
             s.prects = []
+            w = int(min(app.sw * 0.5, 200 * Q))
             for i, (k, lab) in enumerate(s.pause_items()):
-                y = 74 + i * 20
-                r = pygame.Rect(app.sw / 2 - 90, y - 8, 180, 17)
+                r = pygame.Rect(0, 0, w, 18 * Q)
+                r.midtop = (app.sw / 2, 50 * Q + i * 21 * Q)
                 s.prects.append(r)
-                if i == s.psel:
-                    pygame.draw.rect(surf, (20, 30, 60), r)
-                    pygame.draw.rect(surf, (255, 220, 40), r, 1)
-                app.text(surf, lab, app.font_m, (app.sw / 2, y), (255, 230, 90) if i == s.psel else (225, 230, 245), center=True, shadow=True)
+                on = i == s.psel
+                pygame.draw.rect(surf, (28, 44, 92) if on else (12, 16, 34), r, border_radius=3 * Q)
+                pygame.draw.rect(surf, (255, 220, 40) if on else (90, 110, 160), r, 2, border_radius=3 * Q)
+                app.text(surf, lab, app.font_l, r.center, (255, 230, 90) if on else (225, 230, 245), center=True, shadow=True)
             for i, line in enumerate(app.tr('help')):
-                app.text(surf, line, app.font_s, (app.sw / 2, 142 + i * 12), (190, 205, 235), center=True, shadow=True)
+                app.text(surf, line, app.font_s, (app.sw / 2, 128 * Q + i * 15 * Q), (190, 205, 235), center=True, shadow=True)
         elif m.state in ('pend', 'over'):
             s.draw_summary(surf)
 
@@ -2698,27 +2829,28 @@ class MatchScene:
         else:
             if m.score[0] == m.score[1]: ttl = tr('tie')
             else: ttl = tr('finalot') if m.period > 3 else tr('final')
-        app.text(surf, ttl, app.font_m, (app.sw / 2, 16), (255, 214, 40), center=True, shadow=True)
         cx = app.sw / 2
+        app.text(surf, ttl, app.font_m, (cx, 14 * Q), (255, 214, 40), center=True, shadow=True)
         for i in (0, 1):
             T = TEAMS[m.ti[i]]
-            x = cx + (-1 if i == 0 else 1) * 70
-            pygame.draw.rect(surf, m.kits[i]['j'], (x - 30, 30, 60, 4))
-            app.text(surf, T['city'].upper(), app.font_s, (x, 42), (230, 235, 250), center=True, shadow=True)
-            app.text(surf, T['name'].upper(), app.font_s, (x, 53), (230, 235, 250), center=True, shadow=True)
-            app.text(surf, str(m.score[i]), app.font_b, (x, 76), (255, 255, 255), center=True, shadow=True)
-            app.text(surf, '%s %d' % (tr('shots'), m.sog[i]), app.font_s, (x, 98), (190, 210, 240), center=True, shadow=True)
-            app.text(surf, '%s %d' % (tr('hits'), m.hitc[i]), app.font_s, (x, 110), (190, 210, 240), center=True, shadow=True)
+            x = cx + (-1 if i == 0 else 1) * 74 * Q
+            pygame.draw.rect(surf, m.kits[i]['j'], (x - 34 * Q, 26 * Q, 68 * Q, 4 * Q), border_radius=Q)
+            app.text(surf, T['city'].upper(), app.font_s, (x, 38 * Q), (230, 235, 250), center=True, shadow=True)
+            app.text(surf, T['name'].upper(), app.font_s, (x, 50 * Q), (230, 235, 250), center=True, shadow=True)
+            app.text(surf, str(m.score[i]), app.font_b, (x, 74 * Q), (255, 255, 255), center=True, shadow=True)
+            app.text(surf, '%s %d' % (tr('shots'), m.sog[i]), app.font_s, (x, 96 * Q), (190, 210, 240), center=True, shadow=True)
+            app.text(surf, '%s %d' % (tr('hits'), m.hitc[i]), app.font_s, (x, 108 * Q), (190, 210, 240), center=True, shadow=True)
+        app.text(surf, '-', app.font_b, (cx, 74 * Q), (200, 210, 230), center=True, shadow=True)
         if m.state == 'over' and m.result:
-            app.text(surf, tr('stars'), app.font_m, (cx, 132), (255, 214, 40), center=True, shadow=True)
+            app.text(surf, tr('stars'), app.font_m, (cx, 130 * Q), (255, 214, 40), center=True, shadow=True)
             for k, p in enumerate(m.result):
                 st = '*' * (k + 1)
                 info = ('%d B, %d P' % (p.g, p.a)) if not p.goalie else tr('saves').format(p.saves)
                 if app.cfg['lang'] == 'en' and not p.goalie: info = '%d G, %d A' % (p.g, p.a)
                 line = '%s  %s #%d %s — %s' % (st, TEAMS[m.ti[p.team]]['ab'], p.num, p.name, info)
-                app.text(surf, line, app.font_s, (cx, 150 + k * 13), (235, 240, 255), center=True, shadow=True)
+                app.text(surf, line, app.font_s, (cx, 148 * Q + k * 14 * Q), (235, 240, 255), center=True, shadow=True)
         if m.st > 1.2 and int(s.t * 2) % 2:
-            app.text(surf, tr('press'), app.font_s, (cx, SH - 12), (255, 255, 255), center=True, shadow=True)
+            app.text(surf, tr('press'), app.font_s, (cx, SH - 10 * Q), (255, 255, 255), center=True, shadow=True)
 
 
 def make_logo(size=512):
