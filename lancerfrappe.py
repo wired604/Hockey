@@ -21,7 +21,7 @@ import os, sys, math, random, json, array
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame
 
-VERSION = '0.6'
+VERSION = '0.7'
 ANDROID = ('ANDROID_ARGUMENT' in os.environ or 'ANDROID_PRIVATE' in os.environ
            or hasattr(sys, 'getandroidapilevel'))
 
@@ -581,7 +581,7 @@ def goalie_sprite(kit, d, frame):
     return outline(S)
 
 
-def build_rink(logo_team=None):
+def build_rink(logo_team=None, side=True):
     k = TQ
     rnd = random.Random(42)
     tex = pygame.Surface((TW * k, TH * k))
@@ -590,20 +590,35 @@ def build_rink(logo_team=None):
     skins = [(236, 188, 150), (198, 146, 108), (140, 96, 66), (250, 214, 180), (112, 76, 54)]
     shirts = [(200, 60, 60), (60, 80, 200), (230, 230, 230), (230, 200, 60), (60, 160, 80), (40, 40, 50),
               (180, 120, 80), (240, 170, 150), (36, 104, 200), (176, 22, 42)]
-    tile = pygame.Surface((240, 160))
+    hairs = [(40, 30, 24), (90, 60, 36), (200, 170, 90), (20, 20, 22), (150, 150, 150), None, None]
+    tile = pygame.Surface((320, 200))
     tile.fill((24, 24, 34))
-    for y in range(0, 160, 5):
-        pygame.draw.line(tile, (34, 34, 46), (0, y + 4), (240, y + 4))
-        for x in range(0, 240, 4):
+    for y in range(0, 200, 10):          # une rangée de sièges tous les 10 px, têtes de 4x4
+        pygame.draw.line(tile, (36, 36, 50), (0, y + 9), (320, y + 9), 2)
+        for x in range(0, 320, 8):
             if rnd.random() < 0.82:
                 c = rnd.choice(shirts)
-                ox = rnd.choice((0, 0, 1))
-                pygame.draw.rect(tile, shade(c, 0.78), (x + ox, y + 2, 3, 2))
-                tile.set_at((x + ox + 1, y + 2), c)
-                pygame.draw.rect(tile, rnd.choice(skins), (x + ox + 1, y, 2, 2))
-    for y in range(0, TH * k, 160):
-        for x in range(0, TW * k, 240):
-            tex.blit(tile, (x, y))
+                ox = rnd.choice((0, 0, 1, -1))
+                pygame.draw.rect(tile, shade(c, 0.78), (x + ox + 1, y + 5, 6, 4))
+                pygame.draw.rect(tile, c, (x + ox + 2, y + 5, 4, 2))
+                sk = rnd.choice(skins)
+                pygame.draw.rect(tile, sk, (x + ox + 2, y + 1, 4, 4))
+                tile.set_at((x + ox + 5, y + 4), shade(sk, 0.8))
+                hr = rnd.choice(hairs)
+                if hr: pygame.draw.rect(tile, hr, (x + ox + 2, y + 1, 4, 1))
+                if rnd.random() < 0.08:          # bras levés
+                    pygame.draw.rect(tile, sk, (x + ox + 1, y - 2, 1, 3))
+                    pygame.draw.rect(tile, sk, (x + ox + 6, y - 2, 1, 3))
+    # vue télé : tout le monde debout à l'écran ; vues verticales : chaque section fait face à la glace
+    W_, H_ = TW * k, TH * k
+    x0, x1, y0, y1 = (PX - 16) * k, (PX + RW + 16) * k, (PY - 16) * k, (PY + RL + 16) * k
+    for rect, ang in (((0, 0, W_, y0), 0), ((0, y1, W_, H_ - y1), 180), ((x1, y0, W_ - x1, y1 - y0), -90), ((0, y0, x0, y1 - y0), 90)):
+        t = pygame.transform.rotate(tile, -90 if side else ang)
+        tex.set_clip(rect)
+        for y in range(rect[1], rect[1] + rect[3], t.get_height()):
+            for x in range(rect[0], rect[0] + rect[2], t.get_width()):
+                tex.blit(t, (x, y))
+    tex.set_clip(None)
     # couloir autour de la bande + bancs
     W = lambda v: int(round(v * k))
     pygame.draw.rect(tex, (48, 44, 52), (W(PX - 14), W(PY - 14), W(RW + 28), W(RL + 28)), border_radius=W(CR + 12))
@@ -2122,7 +2137,8 @@ class App:
         return out
 
     def set_rink(s, logo):
-        s.tex = build_rink(logo).convert()
+        s.tex = build_rink(logo, s.cfg['cam'] == 'side').convert()
+        s._rink_key = (logo, s.cfg['cam'] == 'side')
         s.rot = {0: (s.tex, s.tex.get_width() / 2, s.tex.get_height() / 2)}
         for a in (90, 180):
             r = pygame.transform.rotate(s.tex, a)
@@ -2685,6 +2701,8 @@ class Settings(Menu):
         elif k == 'cam':
             o = ['side', 'fixed', 'zone']
             c['cam'] = o[(o.index(c['cam']) + (d or 1)) % 3]
+            if (getattr(app, '_logo', None), c['cam'] == 'side') != getattr(app, '_rink_key', None):
+                app.set_rink(getattr(app, '_logo', None))
         elif k in ('music', 'sfx', 'autosw', 'radar'):
             c[k] = not c[k]
             if k == 'music': app.audio.play_music('menu' if (c['music'] and not s.in_match) else None)
