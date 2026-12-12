@@ -21,7 +21,7 @@ import os, sys, math, random, json, array
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame
 
-VERSION = '0.7'
+VERSION = '0.8'
 ANDROID = ('ANDROID_ARGUMENT' in os.environ or 'ANDROID_PRIVATE' in os.environ
            or hasattr(sys, 'getandroidapilevel'))
 
@@ -2024,8 +2024,8 @@ class App:
         s.fullscreen = ANDROID
         s.size = size
         s.make_window()
-        s.font_s = pygame.font.Font(None, 14 * Q)
-        s.font_l = pygame.font.Font(None, 17 * Q)      # rangées de menu
+        s.font_s = pygame.font.Font(None, 16 * Q)
+        s.font_l = pygame.font.Font(None, 19 * Q)      # rangées de menu
         s.font_m = pygame.font.Font(None, 21 * Q)
         s.font_b = pygame.font.Font(None, 44 * Q)
         s.font_t = pygame.font.Font(None, 60 * Q)
@@ -2100,15 +2100,15 @@ class App:
         """Décalage vertical entre le centre de l'image du texte et le centre visuel des majuscules."""
         k = id(font)
         if k not in s._voff:
-            img = font.render('ÉH', False, (255, 255, 255))
-            r = font.render('H', False, (255, 255, 255)).get_bounding_rect()
+            img = font.render('ÉH', True, (255, 255, 255))
+            r = font.render('H', True, (255, 255, 255)).get_bounding_rect()
             s._voff[k] = r.centery - img.get_height() / 2
         return s._voff[k]
 
     def text(s, surf, t, font, pos, col, center=False, shadow=False, right=False, anchor=None):
         """anchor : None (coin haut-gauche), 'center', 'midleft', 'midright' ; les ancres « mid » centrent
         verticalement sur les majuscules, pas sur la boîte de la police."""
-        img = font.render(t, False, col)
+        img = font.render(t, True, col)
         x, y = pos
         if center: anchor = 'center'
         if anchor:
@@ -2117,7 +2117,7 @@ class App:
             elif anchor == 'midright': x -= img.get_width()
         elif right: x -= img.get_width()
         if shadow:
-            sh = font.render(t, False, (10, 10, 16))
+            sh = font.render(t, True, (10, 10, 16))
             o = Q - 1
             for dx, dy in ((o, o), (-o, o), (o, -o), (-o, -o), (0, o + 1)):
                 surf.blit(sh, (x + dx, y + dy))
@@ -2553,7 +2553,7 @@ class Menu:
 
     def backdrop(s, surf):
         app = s.app
-        v = View(math.pi / 2, 52, RL / 2 + math.sin(s.t * 0.12) * 120, app.sw)
+        v = View(math.pi / 2, 52, RL / 2, app.sw)
         app.draw_floor(surf, v)
         app.draw_walls(surf, v)
         for e in (0, 1):
@@ -2597,7 +2597,7 @@ class Title(Menu):
     def draw(s, surf):
         app = s.app
         s.backdrop(surf)
-        y = 38 * Q + math.sin(s.t * 2) * 2 * Q
+        y = 38 * Q
         app.text(surf, app.tr('title'), app.font_t, (app.sw / 2, y), (255, 214, 40), center=True, shadow=True)
         app.text(surf, app.tr('sub'), app.font_m, (app.sw / 2, y + 33 * Q), (190, 220, 255), center=True, shadow=True)
         s.draw_list(surf, 94 * Q, 21 * Q, s.list_w(0.6, 230))
