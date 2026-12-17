@@ -21,7 +21,7 @@ import os, sys, math, random, json, array
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame
 
-VERSION = '0.8'
+VERSION = '0.9'
 ANDROID = ('ANDROID_ARGUMENT' in os.environ or 'ANDROID_PRIVATE' in os.environ
            or hasattr(sys, 'getandroidapilevel'))
 
@@ -83,12 +83,16 @@ TXT = {
         title='LANCER FRAPPÉ', sub='HOCKEY 16-BIT', play1='MATCH CONTRE L\'ORDI', play2='2 JOUEURS', demo='DÉMO ORDI CONTRE ORDI',
         settings='RÉGLAGES', quit='QUITTER', home='DOMICILE', away='VISITEUR', plen='PÉRIODES', diff='DIFFICULTÉ',
         start='COMMENCER', back='RETOUR', easy='FACILE', normal='NORMAL', hard='DIFFICILE', lang='LANGUE', music='MUSIQUE',
-        sfx='EFFETS SONORES', cam='CAMÉRA', cam_side='TÉLÉ (DE CÔTÉ)', cam_zone='PIVOT AUX LIGNES BLEUES', cam_fixed='VERTICALE',
+        sfx='EFFETS SONORES', ctrlmode='CONTRÔLES', ctrl_simple='TACTILE SIMPLIFIÉ', ctrl_classic='CLASSIQUES', speed='VITESSE DU JEU',
+        slow='LENTE', fast='RAPIDE', zoom='ZOOM', cam='CAMÉRA', cam_side='TÉLÉ (DE CÔTÉ)', cam_zone='PIVOT AUX LIGNES BLEUES', cam_fixed='VERTICALE',
         autosw='CHANGEMENT AUTO', radar='RADAR', on='OUI', off='NON', goal='BUT !', save='ARRÊT !', post='POTEAU !',
         shots='TIRS', hits='MISES EN ÉCHEC', resume='REPRENDRE', quitm='QUITTER LE MATCH', pause='PAUSE',
         endp='FIN DE LA {} PÉRIODE', endot='FIN DE LA PROLONGATION', press='APPUIE POUR CONTINUER', stars='LES TROIS ÉTOILES',
         final='FINAL', finalot='FINAL (PROL.)', tie='MATCH NUL', ot='PROL.', minutes='{} MIN', you='TOI', cpu='ORDI',
         p1='J1', p2='J2', ast='Passes : {}', goalby='{}  ({})', saves='{} arrêts', ctrl='CONTRÔLES',
+        ghelp=['Touche un coéquipier : passe  ·  Glisse vers le filet : tir',
+               'Touche un adversaire : plaquage  ·  Touche la rondelle : poke',
+               'Touche un des tiens : changer  ·  Glisse à gauche : diriger'],
         help=['Patiner : flèches / WASD / stick', 'Passe : Z / J / A    Tir : X / K / Espace / X-B (tenir = frappé)',
               'Sans la rondelle : Passe = poke check, Tir = plaquage', 'Changer de joueur : C / L / Maj / Y-LB-RB',
               'Tenir Tir pendant une passe = tir sur réception', 'Pause : Entrée / Échap / Start'],
@@ -97,12 +101,16 @@ TXT = {
         title='LANCER FRAPPÉ', sub='16-BIT HOCKEY', play1='PLAY VS CPU', play2='2 PLAYERS', demo='CPU VS CPU DEMO',
         settings='SETTINGS', quit='QUIT', home='HOME', away='AWAY', plen='PERIODS', diff='DIFFICULTY',
         start='START', back='BACK', easy='EASY', normal='NORMAL', hard='HARD', lang='LANGUAGE', music='MUSIC',
-        sfx='SOUND FX', cam='CAMERA', cam_side='TV (SIDE VIEW)', cam_zone='FLIP AT BLUE LINES', cam_fixed='VERTICAL',
+        sfx='SOUND FX', ctrlmode='CONTROLS', ctrl_simple='SIMPLE TOUCH', ctrl_classic='CLASSIC', speed='GAME SPEED',
+        slow='SLOW', fast='FAST', zoom='ZOOM', cam='CAMERA', cam_side='TV (SIDE VIEW)', cam_zone='FLIP AT BLUE LINES', cam_fixed='VERTICAL',
         autosw='AUTO SWITCH', radar='RADAR', on='ON', off='OFF', goal='GOAL!', save='SAVE!', post='POST!',
         shots='SHOTS', hits='HITS', resume='RESUME', quitm='QUIT MATCH', pause='PAUSED',
         endp='END OF {} PERIOD', endot='END OF OVERTIME', press='PRESS TO CONTINUE', stars='THREE STARS',
         final='FINAL', finalot='FINAL (OT)', tie='TIE GAME', ot='OT', minutes='{} MIN', you='YOU', cpu='CPU',
         p1='P1', p2='P2', ast='Assists: {}', goalby='{}  ({})', saves='{} saves', ctrl='CONTROLS',
+        ghelp=['Tap a teammate: pass  ·  Swipe toward the net: shoot',
+               'Tap an opponent: body check  ·  Tap the puck: poke',
+               'Tap one of yours: switch  ·  Drag on the left: steer'],
         help=['Skate: arrows / WASD / stick', 'Pass: Z / J / A    Shoot: X / K / Space / X-B (hold = slapshot)',
               'Without the puck: Pass = poke check, Shoot = body check', 'Switch player: C / L / Shift / Y-LB-RB',
               'Hold Shoot during a pass = one-timer', 'Pause: Enter / Esc / Start'],
@@ -163,7 +171,7 @@ def data_dir():
         return os.path.dirname(os.path.abspath(__file__))
 
 
-CFG_DEFAULT = dict(cfgv=2, lang='fr', music=True, sfx=True, cam='side', autosw=True, radar=True, plen=3, diff=1, home=0, away=1)
+CFG_DEFAULT = dict(cfgv=2, ctrl='simple' if ANDROID else 'classic', speed=1, zoom=1 if ANDROID else 0, lang='fr', music=True, sfx=True, cam='side', autosw=True, radar=True, plen=3, diff=1, home=0, away=1)
 
 
 def load_cfg():
@@ -716,20 +724,31 @@ def build_perimeter(step=5.0):
 
 # ============================================================== VUE (projection)
 class View:
-    def __init__(s, yaw, tx, ty, sw):
+    def __init__(s, yaw, tx, ty, sw, zoom=1.0):
+        """zoom > 1 : la caméra se rapproche (tout est plus gros) ; la cible reste à la rangée TROW."""
         s.yaw = yaw
         s.fx, s.fy = math.sin(yaw), -math.cos(yaw)
         s.rx, s.ry = math.cos(yaw), math.sin(yaw)
         s.px, s.py = tx - s.fx * D0, ty - s.fy * D0
         s.sw = sw
         s.cx = sw / 2
+        s.zoom = zoom
+        s.hy, s.fs, s.kk = TROW - (TROW - HY) * zoom, FS * zoom, KK * zoom
+        s.bands = bands_for(zoom)
 
     def proj(s, x, y):
         dx, dy = x - s.px, y - s.py
         fw = dx * s.fx + dy * s.fy
         if fw < 60: return None
-        sc = FS / fw
-        return s.cx + (dx * s.rx + dy * s.ry) * sc, HY + KK / fw, sc, fw
+        sc = s.fs / fw
+        return s.cx + (dx * s.rx + dy * s.ry) * sc, s.hy + s.kk / fw, sc, fw
+
+    def unproj(s, sx, sy):
+        """Point de l'écran -> point sur la glace."""
+        if sy <= s.hy + 1: return None
+        fw = s.kk / (sy - s.hy)
+        lat = (sx - s.cx) * fw / s.fs
+        return s.px + s.fx * fw + s.rx * lat, s.py + s.fy * fw + s.ry * lat
 
     def screen_dir(s, ang):
         """Index 0..7 (0 = vers le haut de l'écran) d'une direction monde."""
@@ -739,18 +758,20 @@ class View:
         return int(round(math.atan2(sx, -sy) / (math.pi / 4))) % 8, sx, sy
 
 
-def make_bands():
-    out = []
-    for a in range(0, SH, BAND):
-        n = min(BAND, SH - a)
-        fwt = KK / (a - HY)
-        fwb = KK / (a + n - HY)
-        sc = FS / (KK / (a + n / 2 - HY))
-        out.append((a, n, fwt, fwb, sc))
+_BANDS = {}
+
+
+def bands_for(zoom):
+    """Bandes de rendu du sol (rangée, hauteur, profondeur haut/bas, échelle) pour un zoom donné."""
+    out = _BANDS.get(zoom)
+    if out is None:
+        hy, kk, fs = TROW - (TROW - HY) * zoom, KK * zoom, FS * zoom
+        out = []
+        for a in range(0, SH, BAND):
+            n = min(BAND, SH - a)
+            out.append((a, n, kk / (a - hy), kk / (a + n - hy), fs / (kk / (a + n / 2 - hy))))
+        _BANDS[zoom] = out
     return out
-
-
-BANDS = make_bands()
 
 
 # ============================================================== MANETTES
@@ -786,6 +807,9 @@ class Player:
         s.stun = s.check_t = s.check_cd = s.nopick = 0.0
         s.poke_t = s.poke_cd = 0.0
         s.fmode = 0
+        s.manual_t = 0.0
+        s.hunt = None
+        s.hunt_t = 0.0
         s.poke_hit = False
         s.pdx = s.pdy = 0.0
         s.anim = 0.0
@@ -853,6 +877,8 @@ class Match:
         s.goal_info = None
         s.cam_tgt = s.cam_yaw = math.pi / 2 if s.cfg['cam'] == 'side' else 0.0
         s.cam_x, s.cam_y = (52.0 if s.cfg['cam'] == 'side' else CX), RL / 2
+        s.view = None
+        s.sw_t = 0.0
         s.result = None
         s.faceoff(CX, RL / 2)
 
@@ -929,6 +955,9 @@ class Match:
             for t in (0, 1):
                 pd = s.pad_of(t)
                 if pd and (pd.ea or pd.eb): s.fo_press[t] = True
+                if s.assist(t) and s.app.gestures:
+                    s.fo_press[t] = True
+                    s.app.gestures.clear()
         if s.st >= 1.25:
             p0 = s.dfac(0, 'faceoff') if s.is_cpu(0) else 1 - s.dfac(1, 'faceoff') if s.is_cpu(1) else 0.5
             if s.fo_press[0] and not s.fo_press[1]: p0 += 0.28
@@ -1042,9 +1071,129 @@ class Match:
             p.charge = -1.0
             if pd.eb and p.check_cd <= 0 and p.stun <= 0:
                 s.start_check(p, wx if mag else math.cos(p.face), wy if mag else math.sin(p.face))
+        if s.assist(t):
+            s.do_gestures(t)
+            s.simple_switch(t, dt)
+            p = s.ctrl[t]
+            if p is None: return
+            p.manual_t = 1.0 if mag > 0 else p.manual_t - dt
+            if p.manual_t <= 0:
+                if p.stun <= 0 and p.check_t <= 0 and p.poke_t <= 0: s.auto_move(p, dt)
+                return
         if p.stun <= 0 and p.check_t <= 0:
             v = s.maxspd(p) * mag
             s.steer(p, wx * v, wy * v, dt)
+
+    # ---------------------------------------------------------- tactile simplifié
+    def assist(s, t):
+        """Contrôles tactiles simplifiés pour le joueur 1 : patin automatique, gestes, aide à la visée."""
+        return s.humans[t] == 0 and s.app.simple()
+
+    def pick(s, x, y):
+        """Joueur (ou 'puck') sous un point de l'écran."""
+        v = s.view
+        if v is None: return None
+        best, bd = None, 1e9
+        for p in s.pl:
+            pr = v.proj(p.x, p.y)
+            if pr is None: continue
+            q = pr[2] / S_MID
+            cy = pr[1] - 12 * Q * q
+            d = math.hypot(x - pr[0], (y - cy) * 0.8)
+            if d < 26 * Q * max(q, 0.8) and d < bd: best, bd = p, d
+        pr = v.proj(s.puck.x, s.puck.y)
+        if pr is not None:
+            d = math.hypot(x - pr[0], y - pr[1])
+            if d < 22 * Q and d < bd * 0.9: best = 'puck'
+        return best
+
+    def screen_to_world_dir(s, dx, dy):
+        yaw = s.cam_tgt
+        fx, fy, rx, ry = math.sin(yaw), -math.cos(yaw), math.cos(yaw), math.sin(yaw)
+        wx, wy, _ = norm(dx * rx - dy * fx, dx * ry - dy * fy)
+        return wx, wy
+
+    def do_gestures(s, t):
+        pk = s.puck
+        for g in s.app.take_gestures():
+            p = s.ctrl[t]
+            if p is None: return
+            o = pk.owner
+            if g[0] == 'tap':
+                hit = s.pick(g[1], g[2])
+                if o is p:
+                    if isinstance(hit, Player) and hit.team == t and not hit.goalie and hit is not p:
+                        s.do_pass(p, 0, 0, target=hit)
+                    elif s.view is not None:
+                        w = s.view.unproj(g[1], g[2])
+                        if w is not None:
+                            dx, dy, _ = norm(w[0] - p.x, w[1] - p.y)
+                            s.do_pass(p, dx, dy)
+                elif o is not None and o.team == t:
+                    if isinstance(hit, Player) and hit.team == t and not hit.goalie: s.do_pass(o, 0, 0, target=hit)
+                elif isinstance(hit, Player) and hit.team == t and not hit.goalie:
+                    s.ctrl[t] = hit
+                    hit.manual_t = 0.0
+                    s.app.audio.play('blip', 0.5)
+                elif isinstance(hit, Player) and hit.team != t and not hit.goalie:
+                    if math.hypot(hit.x - p.x, hit.y - p.y) < 30: s.start_check(p, hit.x - p.x, hit.y - p.y)
+                    else:
+                        q = s.nearest(t, hit.x, hit.y) or p
+                        s.ctrl[t] = q
+                        q.hunt, q.hunt_t, q.manual_t = hit, 3.0, 0.0
+                else:
+                    if math.hypot(pk.x - p.x, pk.y - p.y) < 30: s.start_poke(p, pk.x - p.x, pk.y - p.y)
+                    else:
+                        q = s.nearest(t, pk.x, pk.y) or p
+                        s.ctrl[t] = q
+                        q.manual_t = 0.0
+            elif g[0] == 'swipe':
+                wx, wy = s.screen_to_world_dir(g[1], g[2])
+                if o is p:
+                    s.do_shoot(p, wx, wy, clamp((g[3] - 30 * Q) / (110 * Q), 0, 1))
+                elif p.check_cd <= 0:
+                    s.start_check(p, wx, wy)
+
+    def simple_switch(s, t, dt):
+        """En défense ou sur une rondelle libre, le contrôle passe au joueur le plus près de la rondelle."""
+        s.sw_t -= dt
+        p = s.ctrl[t]
+        pk = s.puck
+        o = pk.owner
+        if s.sw_t > 0 or (o is not None and o.team == t) or (p is not None and p.hunt is not None): return
+        tx, ty = (o.x, o.y) if o else (pk.x, pk.y)
+        q = s.nearest(t, tx, ty)
+        if q is None or q is p: return
+        dp = math.hypot(p.x - tx, p.y - ty) if p else 1e9
+        if dp - math.hypot(q.x - tx, q.y - ty) > 22:
+            s.ctrl[t] = q
+            q.manual_t = 0.0
+            s.sw_t = 0.5
+
+    def auto_move(s, p, dt):
+        """Patin automatique du joueur contrôlé (mode tactile simplifié)."""
+        pk = s.puck
+        o = pk.owner
+        if o is p:
+            s.carrier_move(p, dt)
+            return
+        if p.hunt is not None:
+            p.hunt_t -= dt
+            h = p.hunt
+            if p.hunt_t <= 0 or h.stun > 0:
+                p.hunt = None
+            else:
+                s.goto(p, h.x + h.vx * 0.25, h.y + h.vy * 0.25, 1.0, dt)
+                if math.hypot(h.x - p.x, h.y - p.y) < 16 and p.check_cd <= 0:
+                    s.start_check(p, h.x - p.x, h.y - p.y)
+                    p.hunt = None
+                return
+        if o is None or o.team != p.team:
+            tx, ty = (o.x + o.vx * 0.25, o.y + o.vy * 0.25) if o else (pk.x + pk.vx * 0.15, pk.y + pk.vy * 0.15)
+            s.goto(p, tx, ty, 1.0, dt)
+        else:
+            tx, ty = s.support_pos(p)
+            s.goto(p, tx, ty, 0.92, dt)
 
     def nearest(s, t, x, y, exclude=None):
         best, bd = None, 1e18
@@ -1326,10 +1475,15 @@ class Match:
         if pk.owner is not p: return
         end = s.attack_end[p.team]
         gy = goal_y(end)
-        aim = clamp(ax * 1.7, -1, 1) if abs(ax) > 0.25 else random.choice((-1, 1)) * random.uniform(0.3, 1.0)
+        if abs(ax) > 0.25: aim = clamp(ax * 1.7, -1, 1)
+        elif s.assist(p.team):        # aide : le coin que le gardien couvre le moins
+            g = s.goalies[1 - p.team]
+            aim = (-1 if g.x > CX else 1) * random.uniform(0.6, 1.0)
+        else: aim = random.choice((-1, 1)) * random.uniform(0.3, 1.0)
         tx, ty = CX + aim * (NET_HW - 1.8), gy - into(end) * 1.0
         ux, uy, d = norm(tx - pk.x, ty - pk.y)
         sig = (0.042 + 0.035 * charge) * s.dfac(p.team, 'aim') / TEAMS[s.ti[p.team]]['sh']
+        if s.assist(p.team): sig *= 0.7
         a = math.atan2(uy, ux) + random.gauss(0, sig)
         sp = 255 + 215 * charge + (35 if onetimer else 0)
         pk.owner = None
@@ -1551,7 +1705,7 @@ class Match:
             if p.stun > 0 or p.nopick > 0: continue
             bx, by = s.blade(p, 7)
             d = min(math.hypot(pk.x - bx, pk.y - by), math.hypot(pk.x - p.x, pk.y - p.y) + 1.5)
-            rad = 10.0 if p is pk.pass_to else 6.5
+            rad = 10.0 if p is pk.pass_to else 9.0 if (s.ctrl[p.team] is p and s.assist(p.team)) else 6.5
             if d > rad: continue
             if p in pk.rolled: continue
             if sp > 240 and p is not pk.pass_to:
@@ -1720,6 +1874,25 @@ class Match:
         return tx, ty
 
     def ai_carrier(s, p, dt):
+        fx, fy, pressure, depth, gy = s.carrier_move(p, dt)
+        t = p.team
+        dg = math.hypot(CX - p.x, gy - p.y)
+        if depth > 5 and dg < 100 and p.recv_t > 0.12:
+            rate = 0.5 + max(0, 88 - dg) / 16
+            if p.recv_t < 0.45 and dg < 75: rate += 5
+            if random.random() < rate * dt:
+                ch = random.uniform(0, 1) if dg > 55 else random.uniform(0, 0.45)
+                s.do_shoot(p, random.uniform(-1, 1), 0, ch, onetimer=p.recv_t < 0.45)
+                return
+        if pressure < 17 and random.random() < 2.4 * dt:
+            q = s.pick_pass_target(p, fx, fy) or s.pick_pass_target(p, -fy, fx) or s.pick_pass_target(p, fy, -fx)
+            if q: s.do_pass(p, 0, 0, target=q)
+        elif s.u(t, p.y) < 200 and random.random() < 0.3 * dt:
+            q = s.pick_pass_target(p, fx, fy)
+            if q and s.lane_block(p, q) == 0: s.do_pass(p, 0, 0, target=q)
+
+    def carrier_move(s, p, dt):
+        """Le porteur monte vers l'enclave en évitant les adversaires (sans décider de tirer ou passer)."""
         t = p.team
         end = s.attack_end[t]
         gy = goal_y(end)
@@ -1748,20 +1921,7 @@ class Match:
         ux, uy, _ = norm(fx + ax, fy + ay)
         v = s.maxspd(p)
         s.steer(p, ux * v, uy * v, dt)
-        dg = math.hypot(CX - p.x, gy - p.y)
-        if depth > 5 and dg < 100 and p.recv_t > 0.12:
-            rate = 0.5 + max(0, 88 - dg) / 16
-            if p.recv_t < 0.45 and dg < 75: rate += 5
-            if random.random() < rate * dt:
-                ch = random.uniform(0, 1) if dg > 55 else random.uniform(0, 0.45)
-                s.do_shoot(p, random.uniform(-1, 1), 0, ch, onetimer=p.recv_t < 0.45)
-                return
-        if pressure < 17 and random.random() < 2.4 * dt:
-            q = s.pick_pass_target(p, fx, fy) or s.pick_pass_target(p, -fy, fx) or s.pick_pass_target(p, fy, -fx)
-            if q: s.do_pass(p, 0, 0, target=q)
-        elif s.u(t, p.y) < 200 and random.random() < 0.3 * dt:
-            q = s.pick_pass_target(p, fx, fy)
-            if q and s.lane_block(p, q) == 0: s.do_pass(p, 0, 0, target=q)
+        return fx, fy, pressure, depth, gy
 
     def ai_goalie(s, g, dt):
         own = s.own_end(g.team)
@@ -1795,8 +1955,10 @@ class Match:
         if mode == 'side':
             # caméra télé, à la FIFA : de côté, les filets à gauche et à droite, elle glisse avec le jeu
             s.cam_tgt = s.cam_yaw = math.pi / 2
-            halfw = s.app.sw / 2 / (FS / D0)
-            tx = 52 + (px_ - CX) * 0.2
+            z = s.app.zoom()
+            halfw = s.app.sw / 2 / (FS * z / D0)
+            follow = clamp((z - 1) * 2.4, 0, 0.85)       # zoomé : on ne voit plus toute la largeur, on suit la rondelle
+            tx = lerp(52 + (px_ - CX) * 0.2, px_ - 18, follow)
             vy = o.vy * 0.3 if o is not None else pk.vy * 0.15
             ty = clamp(py_ + vy, halfw - 30, RL - halfw + 30)
             k = min(1.0, 4.5 * dt)
@@ -1833,7 +1995,8 @@ class Match:
         sw = app.sw
         sh = s.shake
         jx, jy = (random.uniform(-sh, sh), random.uniform(-sh, sh)) if sh > 0 else (0, 0)
-        v = View(s.cam_yaw, s.cam_x + jx * 0.6, s.cam_y + jy * 0.6, sw)
+        v = View(s.cam_yaw, s.cam_x + jx * 0.6, s.cam_y + jy * 0.6, sw, app.zoom())
+        s.view = v
         app.draw_floor(surf, v)
         app.draw_walls(surf, v)
         pk = s.puck
@@ -2035,6 +2198,7 @@ class App:
         s.pads = [Pad(), Pad()]
         s.joys = {}
         s.touch = {}
+        s.gestures = []
         s.touch_on = ANDROID
         s.mode2p = False
         s.spr = {}
@@ -2092,6 +2256,14 @@ class App:
         s.text(s.surf, 'LANCER FRAPPÉ', s.font_b, (s.sw / 2, SH / 2 - 10 * Q), (255, 255, 255), center=True)
         s.text(s.surf, '...', s.font_m, (s.sw / 2, SH / 2 + 22 * Q), (160, 180, 220), center=True)
         s.present()
+
+    def simple(s): return s.cfg['ctrl'] == 'simple'
+    def speed(s): return (0.7, 0.85 if ANDROID else 1.0, 1.15)[s.cfg['speed']]
+    def zoom(s): return (1.0, 1.25, 1.5)[s.cfg['zoom']]
+
+    def take_gestures(s):
+        g, s.gestures = s.gestures, []
+        return g
 
     def tr(s, k):
         return TXT[s.cfg['lang']].get(k, k)
@@ -2178,7 +2350,7 @@ class App:
         cx = v.cx
         scale = pygame.transform.scale
         blit = dst.blit
-        for (a0, n, fwt, fwb, sc) in BANDS:
+        for (a0, n, fwt, fwb, sc) in v.bands:
             iy0 = int(pry - fwt * TQ)
             iy1 = int(pry - fwb * TQ)
             if iy1 <= iy0: iy1 = iy0 + 1
@@ -2347,6 +2519,26 @@ class App:
 
     def touch_event(s, e):
         x, y = s.tpos(e)
+        if s.simple() and isinstance(s.scene, MatchScene) and not s.scene.paused:
+            now = pygame.time.get_ticks() / 1000
+            if e.type == pygame.FINGERDOWN:
+                s.touch_on = True
+                bx, by, r = s.touch_btns()['pause']
+                role = 'pause' if math.hypot(x - bx, y - by) < r + 9 * Q else '?'
+                s.touch[e.finger_id] = [role, x, y, x, y, now]
+            elif e.type == pygame.FINGERMOTION and e.finger_id in s.touch:
+                t = s.touch[e.finger_id]
+                t[3], t[4] = x, y
+                if t[0] == '?' and math.hypot(x - t[1], y - t[2]) > 10 * Q:
+                    t[0] = 'stick' if t[1] < s.sw * 0.4 else 'swipe'
+            elif e.type == pygame.FINGERUP:
+                t = s.touch.pop(e.finger_id, None)
+                if t is None: return
+                if t[0] == '?' and now - t[5] < 0.45: s.gestures.append(('tap', t[3], t[4]))
+                elif t[0] == 'swipe':
+                    dx, dy = t[3] - t[1], t[4] - t[2]
+                    s.gestures.append(('swipe', dx, dy, math.hypot(dx, dy)))
+            return
         if e.type == pygame.FINGERDOWN:
             s.touch_on = True
             role = None
@@ -2354,7 +2546,7 @@ class App:
                 if math.hypot(x - bx, y - by) < r + 9 * Q: role = k
             if role is None:
                 role = 'stick' if x < s.sw * 0.5 else ('b' if x > s.sw - 60 * Q else 'a')
-            s.touch[e.finger_id] = [role, x, y, x, y]
+            s.touch[e.finger_id] = [role, x, y, x, y, 0]
         elif e.type == pygame.FINGERMOTION and e.finger_id in s.touch:
             s.touch[e.finger_id][3:5] = [x, y]
         elif e.type == pygame.FINGERUP:
@@ -2363,7 +2555,8 @@ class App:
     def touch_state(s):
         x = y = 0.0
         a = b = p = c = False
-        for role, ox, oy, cx, cy in s.touch.values():
+        for t in s.touch.values():
+            role, ox, oy, cx, cy = t[:5]
             if role == 'stick':
                 dx, dy = (cx - ox) / (20 * Q), (cy - oy) / (20 * Q)
                 m = math.hypot(dx, dy)
@@ -2377,6 +2570,33 @@ class App:
 
     def draw_touch(s, surf):
         if not s.touch_on: return
+        if s.simple():
+            ov = pygame.Surface((s.sw, SH), pygame.SRCALPHA)
+            bx, by, r = s.touch_btns()['pause']
+            held = {t[0] for t in s.touch.values()}
+            pygame.draw.circle(ov, (255, 255, 255, 120 if 'pause' in held else 55), (int(bx), int(by)), r)
+            pygame.draw.circle(ov, (255, 255, 255, 160), (int(bx), int(by)), r, 2)
+            for t in s.touch.values():
+                if t[0] == 'stick':
+                    pygame.draw.circle(ov, (255, 255, 255, 50), (int(t[1]), int(t[2])), 22 * Q)
+                    pygame.draw.circle(ov, (255, 255, 255, 120), (int(t[1]), int(t[2])), 22 * Q, 2)
+                    pygame.draw.circle(ov, (255, 255, 255, 140), (int(t[3]), int(t[4])), 9 * Q)
+                elif t[0] == 'swipe':
+                    pygame.draw.line(ov, (255, 230, 90, 170), (t[1], t[2]), (t[3], t[4]), 3 * Q)
+                    pygame.draw.circle(ov, (255, 230, 90, 170), (int(t[3]), int(t[4])), 4 * Q)
+            surf.blit(ov, (0, 0))
+            s.text(surf, 'II', s.font_s, (bx, by), (20, 20, 30), center=True)
+            m = getattr(s.scene, 'm', None)
+            if m is not None and (m.time < 25 or m.state == 'faceoff'):
+                lines = s.tr('ghelp')
+                w = max(s.font_s.size(l)[0] for l in lines) + 16 * Q
+                band = pygame.Surface((w, (len(lines) * 13 + 6) * Q), pygame.SRCALPHA)
+                pygame.draw.rect(band, (8, 12, 28, 170), band.get_rect(), border_radius=4 * Q)
+                by0 = SH - band.get_height() - 4 * Q
+                surf.blit(band, (s.sw / 2 - w / 2, by0))
+                for i, line in enumerate(lines):
+                    s.text(surf, line, s.font_s, (s.sw / 2, by0 + (9.5 + i * 13) * Q), (255, 255, 255), center=True, shadow=True)
+            return
         ov = pygame.Surface((s.sw, SH), pygame.SRCALPHA)
         held = {t[0] for t in s.touch.values()}
         fr = s.cfg['lang'] == 'fr'
@@ -2524,7 +2744,7 @@ class Menu:
         pygame.draw.rect(bg, (8, 12, 28, 190), bg.get_rect(), border_radius=4 * Q)
         pygame.draw.rect(bg, (90, 110, 160, 200), bg.get_rect(), 2, border_radius=4 * Q)
         surf.blit(bg, panel.topleft)
-        f = app.font_l
+        f = app.font_l if gap >= 20 * Q else app.font_s
         for i, (k, lab, val) in enumerate(it):
             r = pygame.Rect(0, 0, w, rh)
             r.midtop = (app.sw / 2, y0 + i * gap)
@@ -2691,6 +2911,9 @@ class Settings(Menu):
         return [('lang', tr('lang'), 'FRANÇAIS' if c['lang'] == 'fr' else 'ENGLISH'),
                 ('music', tr('music'), yn(c['music'])), ('sfx', tr('sfx'), yn(c['sfx'])),
                 ('cam', tr('cam'), tr({'side': 'cam_side', 'zone': 'cam_zone', 'fixed': 'cam_fixed'}[c['cam']])),
+                ('ctrl', tr('ctrlmode'), tr('ctrl_simple') if c['ctrl'] == 'simple' else tr('ctrl_classic')),
+                ('speed', tr('speed'), tr(('slow', 'normal', 'fast')[c['speed']])),
+                ('zoom', tr('zoom'), ('100 %', '125 %', '150 %')[c['zoom']]),
                 ('autosw', tr('autosw'), yn(c['autosw'])), ('radar', tr('radar'), yn(c['radar'])),
                 ('back', tr('back'), None)]
 
@@ -2703,6 +2926,8 @@ class Settings(Menu):
             c['cam'] = o[(o.index(c['cam']) + (d or 1)) % 3]
             if (getattr(app, '_logo', None), c['cam'] == 'side') != getattr(app, '_rink_key', None):
                 app.set_rink(getattr(app, '_logo', None))
+        elif k == 'ctrl': c['ctrl'] = 'classic' if c['ctrl'] == 'simple' else 'simple'
+        elif k in ('speed', 'zoom'): c[k] = (c[k] + (d or 1)) % 3
         elif k in ('music', 'sfx', 'autosw', 'radar'):
             c[k] = not c[k]
             if k == 'music': app.audio.play_music('menu' if (c['music'] and not s.in_match) else None)
@@ -2725,9 +2950,16 @@ class Settings(Menu):
         else:
             s.backdrop(surf)
         app.text(surf, app.tr('settings'), app.font_m, (app.sw / 2, 14 * Q), (255, 214, 40), center=True, shadow=True)
-        s.draw_list(surf, 32 * Q, 21 * Q, s.list_w(0.78, 300))
+        s.draw_list(surf, 30 * Q, 17 * Q, s.list_w(0.78, 300))
         fr = app.cfg['lang'] == 'fr'
-        if app.cfg['cam'] == 'zone':
+        if s.items()[s.sel][0] == 'ctrl':
+            msg = (('Ton joueur patine seul, tu touches et glisses pour les actions' if fr else 'Your player skates by himself; tap and swipe for actions')
+                   if app.cfg['ctrl'] == 'simple' else ('Stick et boutons à l\'écran' if fr else 'On-screen stick and buttons'))
+        elif s.items()[s.sel][0] == 'speed':
+            msg = 'Plus lent = plus de temps pour réagir' if fr else 'Slower = more time to react'
+        elif s.items()[s.sel][0] == 'zoom':
+            msg = 'Joueurs plus gros, on voit moins de glace' if fr else 'Bigger players, less ice in view'
+        elif app.cfg['cam'] == 'zone':
             msg = ('La caméra pivote quand la rondelle franchit une ligne bleue' if fr
                    else 'Camera flips when the puck crosses a blue line')
         elif app.cfg['cam'] == 'side':
@@ -2735,7 +2967,7 @@ class Settings(Menu):
                    else 'TV side view: the nets are left and right')
         else:
             msg = 'Vue verticale classique, sans pivot' if fr else 'Classic vertical view, no flip'
-        app.text(surf, msg, app.font_s, (app.sw / 2, SH - 10 * Q), (180, 200, 235), center=True, shadow=True)
+        app.text(surf, msg, app.font_s, (app.sw / 2, SH - 8 * Q), (180, 200, 235), center=True, shadow=True)
 
 
 class MatchScene:
@@ -2798,6 +3030,7 @@ class MatchScene:
                 if m.state == 'pend': m.next_period()
                 else: app.scene = Title(app)
             return
+        if m.state != 'play' and m.state != 'faceoff': app.gestures.clear()
         if pressed_start and not m.demo:
             s.paused = True
             s.psel = 0
@@ -2807,7 +3040,7 @@ class MatchScene:
 
     def update(s, dt):
         s.t += dt
-        if not s.paused: s.m.step(dt)
+        if not s.paused: s.m.step(dt * s.app.speed())
 
     def draw(s, surf, overlay=True):
         app = s.app
