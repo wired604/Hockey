@@ -21,7 +21,7 @@ import os, sys, math, random, json, array
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame
 
-VERSION = '0.9-sm1'
+VERSION = '0.9-sm2'
 ANDROID = ('ANDROID_ARGUMENT' in os.environ or 'ANDROID_PRIVATE' in os.environ
            or hasattr(sys, 'getandroidapilevel'))
 
@@ -114,6 +114,8 @@ WEAPONS = {
     'poweraxe': dict(fr='Hache énergétique', en='Power axe', dmg=(5, 7), reach=12, cd=1.0, kb=105, stun=0.75, glow=True, col=(255, 170, 70)),
     'powerhammer': dict(fr='Marteau énergétique', en='Power hammer', dmg=(5, 8), reach=13, cd=1.2, kb=145, stun=1.0, glow=True, col=(255, 140, 60)),
 }
+VENTS = [(-12, 70), (-12, 330), (RW + 12, 95), (RW + 12, 305), (CX - 45, -12), (CX + 45, RL + 12), (RW + 12, 200)]
+BAM = ['BAM !', 'CRAC !', 'POW !', 'BOUM !']
 ROLE_FR = {'C': 'C', 'LW': 'AG', 'RW': 'AD', 'LD': 'DG', 'RD': 'DD', 'G': 'G'}
 
 
@@ -1007,6 +1009,11 @@ class Match:
         s.hitc = [0, 0]
         s.koc = [0, 0]
         s.parts = []        # éclaboussures (x, y, z, vx, vy, vz, vie)
+        s.fx = []           # effets : [type, x, y, z, vx, vy, vz, vie, vie max, couleur, taille, texte, réf]
+        s.trail = []        # traînée de la rondelle
+        s.vent_t = 0.0
+        s.slow = 0.0        # ralenti (secondes réelles)
+        s.zk = 0.0          # coup de zoom
         s.decals = []       # taches au sol
         s.ko_name = None
         s.attack_end = [0, 1]      # équipe 0 attaque le filet du haut en 1re période
@@ -1125,6 +1132,8 @@ class Match:
             pk.last = c
             pk.chain = [c]
             for t in (0, 1): s.team[t][0].nopick = 0.3
+            s.sparks(pk.x, pk.y, 1, 8, (255, 220, 140), 60)
+            s.ring(pk.x, pk.y, (255, 240, 200), 8, 0.3)
             s.state = 'play'
             s.st = 0.0
             s.app.audio.play('stick')
@@ -1134,6 +1143,7 @@ class Match:
         s.time += dt
         s.update_bench(dt)
         s.update_parts(dt)
+        s.update_fx(dt)
         s.msg_t = max(0.0, s.msg_t - dt)
         s.shake = max(0.0, s.shake - dt * 14)
         s.st += dt
@@ -1205,6 +1215,10 @@ class Match:
             return
         dmg = random.randint(*W['dmg']) / TEAMS[s.ti[q.team]]['armor']
         q.hp -= dmg
+        s.float_text(q.x, q.y, '-%d' % max(1, round(dmg)), (255, 70, 60))
+        s.sparks(q.x, q.y, 8, 6, W['col'], 80, nx, ny, 0.9)
+        if W.get('shock'): s.fx_add('bolt', q.x, q.y, life=W['stun'], ref=q)
+        if W.get('glow'): s.ring(q.x, q.y, W['col'], 10, 0.3)
         q.wounds += 1
         q.vx, q.vy = nx * W['kb'], ny * W['kb']
         q.stun = max(q.stun, W['stun'])
@@ -1224,6 +1238,10 @@ class Match:
         s.flash('ko', 2.2)
         s.blood(q.x, q.y, 0, 0, 22)
         s.app.audio.play('ko')
+        s.slow = 0.8
+        s.zk = 0.16
+        s.ring(q.x, q.y, (220, 30, 30), 22, 0.6)
+        s.fx_add('skull', q.x, q.y, 14, 0, 0, 16, 1.6)
         s.app.audio.play('crowd', 0.6)
         if s.ctrl[q.team] is q:
             s.ctrl[q.team] = s.nearest(q.team, q.x, q.y, exclude=q) or q
@@ -1267,6 +1285,85 @@ class Match:
             if s.humans[0] is not None: s.ctrl[0] = s.nearest(0, s.puck.x, s.puck.y)
         if s.ctrl[1] is None or (s.ctrl[1] is not None and s.ctrl[1].out):
             if s.humans[1] is not None: s.ctrl[1] = s.nearest(1, s.puck.x, s.puck.y)
+
+    # ---------------------------------------------------------- effets
+    def fx_add(s, k, x, y, z=0.0, vx=0.0, vy=0.0, vz=0.0, life=0.5, col=(255, 255, 255), size=1.0, text=None, ref=None):
+        s.fx.append([k, x, y, z, vx, vy, vz, life, life, col, size, text, ref])
+        if len(s.fx) > 320: del s.fx[:-320]
+
+    def sparks(s, x, y, z, n, col=(255, 200, 80), spd=90.0, dx=0.0, dy=0.0, spread=1.2):
+        base = math.atan2(dy, dx) if (dx or dy) else None
+        for _ in range(int(n)):
+            a = base + random.uniform(-spread, spread) if base is not None else random.uniform(0, 2 * math.pi)
+            v = random.uniform(0.35, 1.0) * spd
+            s.fx_add('spark', x, y, z, math.cos(a) * v, math.sin(a) * v, random.uniform(10, 60), random.uniform(0.25, 0.55), col)
+
+    def smoke(s, x, y, z, n, col=(120, 120, 124), rise=14.0):
+        for _ in range(int(n)):
+            s.fx_add('smoke', x + random.uniform(-2, 2), y + random.uniform(-2, 2), z, random.uniform(-5, 5), random.uniform(-5, 5),
+                     rise * random.uniform(0.7, 1.3), random.uniform(0.9, 1.7), col, random.uniform(1.6, 3.0))
+
+    def ring(s, x, y, col, r=12.0, life=0.4):
+        s.fx_add('ring', x, y, life=life, col=col, size=r)
+
+    def float_text(s, x, y, txt, col):
+        s.fx_add('text', x, y, 16, random.uniform(-6, 6), 0, 24, 0.95, col, text=txt)
+
+    def update_fx(s, dt):
+        keep = []
+        for f in s.fx:
+            f[7] -= dt
+            if f[7] <= 0: continue
+            k = f[0]
+            if k == 'spark':
+                f[1] += f[4] * dt
+                f[2] += f[5] * dt
+                f[6] -= 190 * dt
+                f[3] += f[6] * dt
+                if f[3] < 0:
+                    f[3] = 0.0
+                    f[6] = -f[6] * 0.35
+                    f[4] *= 0.5
+                    f[5] *= 0.5
+            elif k in ('smoke', 'skull'):
+                f[1] += f[4] * dt
+                f[2] += f[5] * dt
+                f[3] += f[6] * dt
+                if k == 'smoke': f[10] += dt * 2.2
+            elif k == 'text':
+                f[1] += f[4] * dt
+                f[3] += f[6] * dt
+                f[6] *= 0.94
+            elif k == 'bolt':
+                r = f[12]
+                f[1], f[2] = r.x, r.y
+                if r.out: continue
+            keep.append(f)
+        s.fx = keep
+        s.vent_t -= dt
+        if s.vent_t <= 0:                       # vapeur des bouches d'aération
+            s.vent_t = random.uniform(0.07, 0.16)
+            vx_, vy_ = random.choice(VENTS)
+            s.smoke(vx_, vy_, 2, 1, (150, 150, 156), 26)
+        goal = s.state == 'goal' and s.st < 3.0
+        if random.random() < (14 if goal else 0.8) * dt:     # flashs d'appareils photo dans la foule
+            side = random.random()
+            if side < 0.5: x_, y_ = RW + random.uniform(20, 70), random.uniform(-20, RL + 20)
+            elif side < 0.75: x_, y_ = random.uniform(-20, RW + 20), random.uniform(-70, -20)
+            else: x_, y_ = random.uniform(-20, RW + 20), RL + random.uniform(20, 70)
+            s.fx_add('flash', x_, y_, random.uniform(4, 14), life=0.12)
+        if s.state == 'goal' and s.st < 1.6 and s.puck.in_net is not None:   # fontaine d'étincelles du filet
+            e = s.puck.in_net
+            col = s.kits[s.goal_info[0]]['j'] if s.goal_info else (255, 200, 80)
+            s.sparks(CX + random.uniform(-6, 6), goal_y(e) - into(e) * 4, CROSSBAR, 2, random.choice((col, (255, 220, 120))), 70)
+        # traînée de la rondelle
+        pk = s.puck
+        if pk.owner is None and pk.in_net is None and math.hypot(pk.vx, pk.vy) > 220:
+            s.trail.append((pk.x, pk.y, pk.z))
+            del s.trail[:-9]
+        elif s.trail:
+            s.trail.pop(0)
+        s.zk = max(0.0, s.zk - dt * 0.35)
 
     def blood(s, x, y, nx, ny, n):
         for _ in range(int(n)):
@@ -1583,6 +1680,10 @@ class Match:
         s.hitc[p.team] += 1
         s.shake = 3.0
         s.app.audio.play('hit')
+        s.ring(q.x, q.y, (200, 196, 188), 12, 0.35)
+        s.sparks(q.x, q.y, 8, 8, (255, 255, 255), 70)
+        s.smoke(q.x, q.y, 1, 3, (110, 106, 100), 6)
+        s.float_text(q.x, q.y, random.choice(BAM), (255, 230, 90))
         if s.puck.owner is q:
             s.loose(q, nx * 55 + random.uniform(-40, 40), ny * 55 + random.uniform(-40, 40))
 
@@ -1627,6 +1728,12 @@ class Match:
                 d_ = angdiff(p.face, a)
                 if abs(d_) > 0.05: p.face += clamp(d_, -rate * dt, rate * dt)
             p.anim += sp * dt * 0.085
+            if live and not p.goalie and p.stun <= 0:
+                if p.hover and sp > 55 and random.random() < 22 * dt:
+                    s.fx_add('glow', p.x - p.vx * 0.03, p.y - p.vy * 0.03, life=0.4, col=mix(TEAMS[s.ti[p.team]]['c1'], (160, 250, 255), 0.5))
+                elif not p.hover and getattr(p, 'lastsp', 0) - sp > 150 * dt and sp > 25 and random.random() < 0.6:
+                    s.sparks(p.x, p.y, 0.5, 2, (255, 200, 110), 50, p.vx, p.vy, 0.6)
+            p.lastsp = sp
             x, y, nx, ny, hitb = rink_clamp(p.x, p.y, p.r)
             if hitb:
                 p.x, p.y = x, y
@@ -1806,6 +1913,11 @@ class Match:
         p.nopick = 0.35
         p.shots += 1
         s.app.audio.play('slap' if charge > 0.45 or onetimer else 'wrist')
+        if charge > 0.45 or onetimer:
+            s.ring(pk.x, pk.y, (255, 230, 160), 8 + charge * 8, 0.3)
+            s.sparks(pk.x, pk.y, 1, 6, (255, 210, 120), 80, -math.cos(a), -math.sin(a), 1.0)
+            s.smoke(pk.x, pk.y, 1, 2, (130, 128, 124), 8)
+            s.shake = max(s.shake, 1.2 + charge * 1.5)
 
     def update_puck(s, dt):
         pk = s.puck
@@ -1858,7 +1970,10 @@ class Match:
                 pk.x, pk.y = x, y
                 vn = pk.vx * nx + pk.vy * ny
                 if vn < 0:
-                    if vn < -55 and live: s.app.audio.play('board', min(1, -vn / 250))
+                    if vn < -55 and live:
+                        s.app.audio.play('board', min(1, -vn / 250))
+                        s.sparks(pk.x, pk.y, 2, min(10, -vn / 30), (255, 190, 90), 60 - vn * 0.2, nx, ny, 1.1)
+                        if vn < -170: s.ring(pk.x, pk.y, (255, 200, 120), 7, 0.25)
                     tx, ty = pk.vx - vn * nx, pk.vy - vn * ny
                     pk.vx = tx * 0.9 - vn * 0.55 * nx
                     pk.vy = ty * 0.9 - vn * 0.55 * ny
@@ -1909,6 +2024,8 @@ class Match:
                     pk.x, pk.y = px_ + nx * (PKR + 1.35), gy + ny * (PKR + 1.35)
                     if live and sp > 80:
                         s.app.audio.play('post')
+                        s.sparks(pk.x, pk.y, 4, 12, (255, 240, 180), 120, nx, ny, 1.3)
+                        s.ring(pk.x, pk.y, (255, 255, 255), 9, 0.3)
                         if pk.shot: s.flash('post', 1.2)
         if live and s.cross_goal(e, ox, oy, pk.z): return True
         if pk.z < CROSSBAR:
@@ -1959,6 +2076,7 @@ class Match:
 
     def save(s, g, shot, sp):
         pk = s.puck
+        s.sparks(pk.x, pk.y, 3, 7, (240, 240, 250), 80)
         ii = into(s.own_end(g.team))
         if shot and not shot['counted']:
             shot['counted'] = True
@@ -2059,6 +2177,10 @@ class Match:
         s.state = 'goal'
         s.st = 0.0
         s.shake = 4.0
+        s.ring(CX, gy, (255, 80, 60), 26, 0.7)
+        s.ring(CX, gy, (255, 220, 120), 16, 0.5)
+        s.zk = 0.12
+        s.slow = 0.45
         s.flash('goal', 3.2)
         s.app.audio.play('horn')
         s.app.audio.play('crowd', 0.8)
@@ -2318,7 +2440,8 @@ class Match:
         sw = app.sw
         sh = s.shake
         jx, jy = (random.uniform(-sh, sh), random.uniform(-sh, sh)) if sh > 0 else (0, 0)
-        v = View(s.cam_yaw, s.cam_x + jx * 0.6, s.cam_y + jy * 0.6, sw, app.zoom())
+        z = round(app.zoom() * (1 + s.zk) * 50) / 50
+        v = View(s.cam_yaw, s.cam_x + jx * 0.6, s.cam_y + jy * 0.6, sw, z)
         s.view = v
         app.draw_floor(surf, v)
         app.draw_walls(surf, v)
@@ -2331,6 +2454,7 @@ class Match:
             w = r_ * pr[2] * 1.3
             pygame.draw.ellipse(surf, (150, 18, 22), (pr[0] - w, pr[1] - w * 0.4, 2 * w, w * 0.8))
             pygame.draw.ellipse(surf, (96, 10, 14), (pr[0] - w * 0.5, pr[1] - w * 0.2, w, w * 0.4))
+        s.draw_fx_ground(surf, v)
         for p in s.pl:
             if p.out: continue
             pr = v.proj(p.x, p.y)
@@ -2366,7 +2490,13 @@ class Match:
             if pr is None: continue
             r_ = max(3, int(pr[2] * 1.2))
             pygame.draw.rect(surf, (210, 24, 28), (pr[0] - r_ / 2, pr[1] - pt[2] * pr[2] - r_ / 2, r_, r_))
+        s.draw_fx_air(surf, v)
         app.draw_rails(surf, v)
+        if s.state == 'goal' and s.st < 3.2 and int(s.st * 6) % 2 == 0:     # pulsation rouge du but
+            if getattr(s, '_red', None) is None or s._red.get_width() != sw:
+                s._red = pygame.Surface((sw, SH), pygame.SRCALPHA)
+                s._red.fill((255, 30, 20, 34))
+            surf.blit(s._red, (0, 0))
         s.draw_hud(surf)
 
     def draw_player(s, surf, v, p, pr):
@@ -2386,10 +2516,18 @@ class Match:
         # bâton
         stick_front = sy > -0.2
         sk = 13.0 if p.poke_t > 0 else 9.0
-        if p.stun <= 0 and not p.goalie:
+        if p.stun <= 0 and not p.goalie and not (s.state == 'goal' and s.goal_info is not None and p.team == s.goal_info[0]):
             if not stick_front: s.draw_stick(surf, v, p, sc, k=sk)
-        surf.blit(img, (int(x - img.get_width() / 2), int(y - img.get_height() + 2 * Q * sc / S_MID)))
-        if p.stun <= 0:
+        lift = 0.0
+        cele = s.state == 'goal' and s.goal_info is not None and p.team == s.goal_info[0] and not p.goalie and p.stun <= 0
+        if cele: lift = abs(math.sin(s.time * 7 + p.idx * 1.3)) * 9 * Q * q
+        elif moving and p.stun <= 0 and not p.goalie: lift = abs(math.sin(p.anim * math.pi)) * 1.1 * Q * q
+        surf.blit(img, (int(x - img.get_width() / 2), int(y - img.get_height() + 2 * Q * sc / S_MID - lift)))
+        if cele:     # bâton levé
+            hx_, hy_ = x + 4 * Q * q, y - img.get_height() * 0.55 - lift
+            pygame.draw.line(surf, (24, 18, 14), (hx_, hy_), (hx_ + 5 * Q * q, hy_ - 20 * Q * q), max(3, int(sc * 0.4)) + 2)
+            pygame.draw.line(surf, (150, 104, 60), (hx_, hy_), (hx_ + 5 * Q * q, hy_ - 20 * Q * q), max(2, int(sc * 0.4)))
+        if p.stun <= 0 and not cele:
             if not p.goalie and stick_front: s.draw_stick(surf, v, p, sc, k=sk)
             if p.goalie:
                 s.draw_stick(surf, v, p, sc, k=7, hz=3)
@@ -2413,6 +2551,102 @@ class Match:
                     w = 18 * Q
                     pygame.draw.rect(surf, (20, 20, 30), (x - w / 2 - 2, ty - 9 * Q, w + 4, 4 * Q))
                     pygame.draw.rect(surf, mix((80, 220, 80), (240, 60, 40), p.charge), (x - w / 2, ty - 9 * Q + 2, w * p.charge, 4 * Q - 4))
+
+    def draw_fx_ground(s, surf, v):
+        for f in s.fx:
+            k = f[0]
+            if k not in ('ring', 'glow'): continue
+            pr = v.proj(f[1], f[2])
+            if pr is None: continue
+            t = 1 - f[7] / f[8]
+            if k == 'ring':
+                r = f[10] * (0.3 + t) * pr[2]
+                pygame.draw.ellipse(surf, mix(f[9], (60, 60, 66), t), (pr[0] - r, pr[1] - r * 0.4, 2 * r, r * 0.8), max(1, int(Q * 2 * (1 - t)) + 1))
+            else:
+                r = (1.6 - t) * pr[2]
+                pygame.draw.ellipse(surf, shade(f[9], 1 - t * 0.6), (pr[0] - r, pr[1] - r * 0.35, 2 * r, r * 0.7))
+        # traînée de la rondelle
+        pts = []
+        for (x_, y_, z_) in s.trail:
+            pr = v.proj(x_, y_)
+            if pr: pts.append((pr[0], pr[1] - z_ * pr[2], pr[2]))
+        for i in range(1, len(pts)):
+            a, b = pts[i - 1], pts[i]
+            pygame.draw.line(surf, mix((90, 70, 40), (255, 220, 130), i / len(pts)), a[:2], b[:2], max(1, int(b[2] * 0.4 * i / len(pts) * 2)))
+
+    def draw_fx_air(s, surf, v):
+        app = s.app
+        ov = None
+        for f in s.fx:
+            k = f[0]
+            if k in ('ring', 'glow'): continue
+            pr = v.proj(f[1], f[2])
+            if pr is None: continue
+            x, y, sc = pr[0], pr[1] - f[3] * pr[2], pr[2]
+            t = 1 - f[7] / f[8]
+            if k == 'spark':
+                w = max(2, int(sc * 0.55))
+                tail = (x - f[4] * 0.02 * sc, y - (f[5] * 0.0 - f[6] * 0.02) * sc)
+                pygame.draw.line(surf, shade(f[9], 0.7), tail, (x, y), w)
+                pygame.draw.rect(surf, lighten(f[9], 0.4), (x - w / 2, y - w / 2, w, w))
+            elif k == 'smoke':
+                if ov is None: ov = pygame.Surface((app.sw, SH), pygame.SRCALPHA)
+                r = int(f[10] * sc)
+                pygame.draw.circle(ov, f[9] + (int(90 * (1 - t)),), (int(x), int(y)), max(2, r))
+            elif k == 'text':
+                img = app.font_m.render(f[11], True, f[9])
+                sh_ = app.font_m.render(f[11], True, (12, 10, 10))
+                kz = 1.0 + 0.6 * max(0.0, 0.25 - t) * 4
+                if kz > 1.01:
+                    img = pygame.transform.smoothscale(img, (int(img.get_width() * kz), int(img.get_height() * kz)))
+                    sh_ = pygame.transform.smoothscale(sh_, img.get_size())
+                if t > 0.6:
+                    img.set_alpha(int(255 * (1 - t) / 0.4))
+                    sh_.set_alpha(int(255 * (1 - t) / 0.4))
+                surf.blit(sh_, (x - img.get_width() / 2 + 2, y - img.get_height() / 2 + 2))
+                surf.blit(img, (x - img.get_width() / 2, y - img.get_height() / 2))
+            elif k == 'bolt':
+                ref = f[12]
+                if ref.out: continue
+                h = 18 * sc / S_MID * Q
+                pts = [(x + random.uniform(-6, 6) * Q, y - h * i_ / 5) for i_ in range(6)]
+                pygame.draw.lines(surf, (200, 240, 255), False, pts, 2)
+                pts = [(x + random.uniform(-7, 7) * Q, y - h * i_ / 5) for i_ in range(6)]
+                pygame.draw.lines(surf, (110, 190, 255), False, pts, 1)
+            elif k == 'flash':
+                r = max(2, int(sc * 1.2 * (1 - t)))
+                pygame.draw.circle(surf, (255, 255, 240), (int(x), int(y)), r)
+                pygame.draw.line(surf, (255, 255, 255), (x - 3 * r, y), (x + 3 * r, y), 1)
+                pygame.draw.line(surf, (255, 255, 255), (x, y - 3 * r), (x, y + 3 * r), 1)
+            elif k == 'skull':
+                r = int(4.5 * sc)
+                al = 1 - max(0.0, t - 0.6) / 0.4
+                sk_ = pygame.Surface((3 * r, 3 * r), pygame.SRCALPHA)
+                c0 = (236, 230, 216)
+                pygame.draw.circle(sk_, c0, (int(1.5 * r), int(1.3 * r)), r)
+                pygame.draw.rect(sk_, c0, (int(0.9 * r), int(1.8 * r), int(1.2 * r), int(0.8 * r)))
+                for ex in (1.05, 1.95):
+                    pygame.draw.circle(sk_, (30, 20, 20), (int(ex * r), int(1.3 * r)), max(2, int(r * 0.32)))
+                for tx in (1.1, 1.5, 1.9):
+                    pygame.draw.line(sk_, (30, 20, 20), (int(tx * r), int(2.15 * r)), (int(tx * r), int(2.55 * r)), max(1, r // 6))
+                sk_.set_alpha(int(255 * al))
+                surf.blit(sk_, (x - 1.5 * r, y - 1.5 * r))
+        if ov is not None: surf.blit(ov, (0, 0))
+        # gyrophare au-dessus du filet après un but
+        if s.state == 'goal' and s.puck.in_net is not None:
+            e = s.puck.in_net
+            pr = v.proj(CX, goal_y(e) - into(e) * NET_D * 0.6)
+            if pr:
+                x, y = pr[0], pr[1] - (CROSSBAR + 5) * pr[2]
+                r = max(3, int(pr[2] * 2.2))
+                on = int(s.st * 8) % 2 == 0
+                pygame.draw.rect(surf, (40, 40, 44), (x - r, y + r * 0.6, 2 * r, r * 0.8))
+                pygame.draw.circle(surf, (255, 60, 40) if on else (120, 20, 16), (int(x), int(y)), r)
+                if on:
+                    a0 = s.st * 9
+                    for k_ in range(2):
+                        a = a0 + k_ * math.pi
+                        pygame.draw.line(surf, (255, 120, 80), (x, y), (x + math.cos(a) * r * 9, y + math.sin(a) * r * 3), max(2, r // 2))
 
     def draw_swing(s, surf, v, p):
         """Arc du coup d'arme : l'arme balaie de -60° à +60° autour de la direction du coup."""
@@ -2516,7 +2750,15 @@ class Match:
             if s.msg == 'goal':
                 k = s.msg_t
                 col = (255, 220, 40) if int(k * 8) % 2 else (255, 255, 255)
-                app.text(surf, app.tr('goal'), app.font_b, (sw / 2, 62 * Q), col, center=True, shadow=True)
+                el = 3.2 - k
+                kz = 1.0 + 0.9 * math.exp(-el * 4) + 0.06 * math.sin(el * 10)
+                img = app.font_b.render(app.tr('goal'), True, col)
+                sh_ = app.font_b.render(app.tr('goal'), True, (12, 10, 10))
+                size_ = (int(img.get_width() * kz), int(img.get_height() * kz))
+                img, sh_ = pygame.transform.smoothscale(img, size_), pygame.transform.smoothscale(sh_, size_)
+                for dx_, dy_ in ((3, 3), (-3, 3), (3, -3), (-3, -3)):
+                    surf.blit(sh_, (sw / 2 - size_[0] / 2 + dx_, 62 * Q - size_[1] / 2 + dy_))
+                surf.blit(img, (sw / 2 - size_[0] / 2, 62 * Q - size_[1] / 2))
                 g = s.goal_info
                 if g and g[1] is not None:
                     line = '%s  #%d %s' % (TEAMS[s.ti[g[0]]]['ab'], g[1].num, g[1].name)
@@ -3512,7 +3754,12 @@ class MatchScene:
 
     def update(s, dt):
         s.t += dt
-        if not s.paused: s.m.step(dt * s.app.speed())
+        if not s.paused:
+            k = 1.0
+            if s.m.slow > 0:
+                s.m.slow -= dt
+                k = 0.3
+            s.m.step(dt * s.app.speed() * k)
 
     def draw(s, surf, overlay=True):
         app = s.app
