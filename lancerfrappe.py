@@ -3460,8 +3460,16 @@ class Title(Menu):
         app = s.app
         s.backdrop(surf)
         y = 38 * Q
-        app.text(surf, app.tr('title'), app.font_t, (app.sw / 2, y), (255, 214, 40), center=True, shadow=True)
-        app.text(surf, app.tr('sub'), app.font_m, (app.sw / 2, y + 33 * Q), (190, 220, 255), center=True, shadow=True)
+        key = ('title', app.cfg['lang'], app.sw)
+        if getattr(app, '_title', (None,))[0] != key:
+            img = title_plate(app)
+            if img.get_width() > app.sw * 0.96:
+                k_ = app.sw * 0.96 / img.get_width()
+                img = pygame.transform.smoothscale(img, (int(img.get_width() * k_), int(img.get_height() * k_)))
+            app._title = (key, img)
+        img = app._title[1]
+        surf.blit(img, (app.sw / 2 - img.get_width() / 2, y - img.get_height() / 2))
+        app.text(surf, app.tr('sub'), app.font_m, (app.sw / 2, y + img.get_height() / 2 + 6 * Q), (226, 200, 150), center=True, shadow=True)
         s.draw_list(surf, 94 * Q, 21 * Q, s.list_w(0.6, 230))
         app.text(surf, 'v' + VERSION, app.font_s, (app.sw - 5 * Q, SH - 7 * Q), (140, 150, 180), anchor='midright', shadow=True)
 
@@ -3823,26 +3831,123 @@ class MatchScene:
             app.text(surf, tr('press'), app.font_s, (cx, SH - 10 * Q), (255, 255, 255), center=True, shadow=True)
 
 
-def make_logo(size=512):
-    """Icône : rondelle et bâtons croisés sur fond de glace, dessinée en pixel art 64x64 puis agrandie."""
+def draw_emblem(n=64):
+    """Emblème du Sous-Monde : crâne casqué aux yeux rouges sur un engrenage rouillé, bâtons croisés, rondelle.
+    Dessiné en pixel art sur une grille de 64 (n = taille de la grille)."""
     S = pygame.Surface((64, 64), pygame.SRCALPHA)
-    pygame.draw.rect(S, (24, 40, 92), (0, 0, 64, 64), border_radius=12)
-    pygame.draw.rect(S, (226, 238, 248), (4, 4, 56, 56), border_radius=9)
-    pygame.draw.rect(S, (40, 80, 200), (4, 18, 56, 3))
-    pygame.draw.rect(S, (206, 40, 48), (4, 31, 56, 3))
-    pygame.draw.circle(S, (206, 40, 48), (32, 32), 13, 1)
+    RUST, RUST2, IRON = (126, 70, 38), (84, 48, 30), (64, 62, 64)
+    BONE, BONE2, DARK = (230, 220, 196), (176, 164, 140), (22, 18, 18)
+    # engrenage
+    for t in range(12):
+        a = t * math.pi / 6
+        cx, cy = 32 + math.cos(a) * 24, 30 + math.sin(a) * 24
+        pygame.draw.polygon(S, RUST2, [(cx + math.cos(a + d) * 5, cy + math.sin(a + d) * 5) for d in (-1.2, -0.4, 0.4, 1.2)])
+    pygame.draw.circle(S, RUST2, (32, 30), 24)
+    pygame.draw.circle(S, RUST, (32, 30), 21)
+    pygame.draw.circle(S, RUST2, (32, 30), 15, 2)
+    for t in range(8):
+        a = t * math.pi / 4 + 0.3
+        S.set_at((int(32 + math.cos(a) * 18), int(30 + math.sin(a) * 18)), (190, 130, 70))
+    # bâtons croisés
     for sg in (-1, 1):
-        a = (32 - sg * 20, 8)
-        b = (32 + sg * 10, 46)
-        pygame.draw.line(S, (16, 16, 26), a, b, 5)
-        pygame.draw.line(S, (150, 100, 56), a, b, 3)
-        pygame.draw.line(S, (16, 16, 26), b, (b[0] + sg * 9, 47), 5)
-        pygame.draw.line(S, (30, 30, 36), b, (b[0] + sg * 9, 47), 3)
-    pygame.draw.ellipse(S, (16, 16, 22), (22, 44, 20, 9))
-    pygame.draw.ellipse(S, (60, 60, 70), (24, 45, 16, 4))
-    pygame.draw.rect(S, (255, 214, 40), (8, 54, 48, 3))
+        a, b = (32 - sg * 25, 4), (32 + sg * 13, 50)
+        pygame.draw.line(S, DARK, a, b, 6)
+        pygame.draw.line(S, (150, 100, 56), a, b, 4)
+        pygame.draw.line(S, (110, 70, 40), (a[0] + sg * 2, a[1] + 1), (a[0] + sg * 6, a[1] + 15), 2)   # ruban
+        pygame.draw.line(S, DARK, b, (b[0] + sg * 10, 52), 6)
+        pygame.draw.line(S, (40, 40, 46), b, (b[0] + sg * 10, 52), 4)
+    # crâne
+    pygame.draw.ellipse(S, DARK, (17, 12, 30, 30))
+    pygame.draw.ellipse(S, BONE, (18, 13, 28, 28))
+    pygame.draw.rect(S, DARK, (22, 34, 20, 11))
+    pygame.draw.rect(S, BONE, (23, 34, 18, 10))
+    pygame.draw.ellipse(S, BONE2, (36, 15, 9, 24))                                  # ombre
+    pygame.draw.rect(S, BONE2, (37, 34, 4, 10))
+    # casque de rivets rouillé
+    pygame.draw.ellipse(S, DARK, (17, 11, 30, 15))
+    pygame.draw.ellipse(S, IRON, (18, 12, 28, 13))
+    pygame.draw.rect(S, IRON, (18, 19, 28, 4))
+    pygame.draw.rect(S, DARK, (18, 22, 28, 1))
+    pygame.draw.line(S, (110, 108, 112), (22, 14), (30, 13), 1)
+    for x in (21, 26, 32, 38, 43): S.set_at((x, 21), (180, 170, 150))
+    pygame.draw.line(S, DARK, (30, 12), (28, 18), 1)                                  # fissure
+    # orbites et yeux rouges
+    for ex in (23, 34):
+        pygame.draw.ellipse(S, DARK, (ex, 25, 8, 7))
+        pygame.draw.rect(S, (255, 40, 30), (ex + 3, 27, 3, 3))
+        S.set_at((ex + 4, 27), (255, 210, 150))
+    pygame.draw.polygon(S, DARK, [(31, 33), (33, 33), (32, 36)])                       # nez
+    for x in range(25, 40, 3):                                                         # dents
+        pygame.draw.line(S, DARK, (x, 38), (x, 43), 1)
+    pygame.draw.line(S, DARK, (23, 39), (41, 39), 1)
+    pygame.draw.line(S, DARK, (27, 30), (26, 41), 1)                                   # fêlure
+    # rondelle
+    pygame.draw.ellipse(S, DARK, (24, 50, 16, 8))
+    pygame.draw.ellipse(S, (200, 200, 208), (25, 50, 14, 6))
+    pygame.draw.ellipse(S, (255, 190, 70), (29, 51, 6, 3))
+    return S if n == 64 else pygame.transform.scale(S, (n, n))
+
+
+def make_logo(size=512):
+    """Icône de l'application : l'emblème sur une plaque d'acier rivetée, bandes de danger en bas."""
+    S = pygame.Surface((64, 64), pygame.SRCALPHA)
+    pygame.draw.rect(S, (14, 12, 14), (0, 0, 64, 64), border_radius=12)
+    pygame.draw.rect(S, (48, 44, 44), (2, 2, 60, 60), border_radius=10)
+    for y in range(4, 60, 6):
+        pygame.draw.line(S, (54, 50, 50), (4, y), (59, y))
+    pygame.draw.rect(S, (156, 112, 48), (2, 2, 60, 60), 2, border_radius=10)
+    for x, y in ((6, 6), (57, 6), (6, 57), (57, 57)):
+        pygame.draw.circle(S, (170, 150, 120), (x, y), 2)
+        S.set_at((x - 1, y - 1), (230, 220, 200))
+    band = pygame.Surface((56, 5))
+    band.fill((214, 176, 36))
+    for x in range(-6, 60, 6):
+        pygame.draw.polygon(band, (24, 22, 20), [(x, 5), (x + 3, 0), (x + 6, 0), (x + 3, 5)])
+    S.blit(band, (4, 55))
+    S.blit(draw_emblem(), (0, -2))
     return pygame.transform.scale(S, (size, size))
 
+
+def title_plate(app):
+    """Titre de l'écran d'accueil : lettres de laiton sur une plaque d'acier rivetée, emblème de chaque côté."""
+    f = app.font_t
+    txt = app.tr('title')
+    base = f.render(txt, True, (255, 255, 255))
+    w, h = base.get_size()
+    grad = pygame.Surface((w, h))
+    for y in range(h):                                   # laiton : clair en haut, rouille en bas
+        t = y / max(1, h - 1)
+        c = mix((255, 236, 160), (214, 150, 52), min(1, t * 1.6)) if t < 0.6 else mix((214, 150, 52), (120, 62, 28), (t - 0.6) / 0.4)
+        pygame.draw.line(grad, c, (0, y), (w, y))
+    metal = base.copy()
+    metal.blit(grad, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+    em = draw_emblem(int(h * 1.35))
+    pad = 8 * Q
+    W_, H_ = w + 2 * em.get_width() + 4 * pad, int(h * 1.5)
+    S = pygame.Surface((W_, H_), pygame.SRCALPHA)
+    plate = pygame.Rect(em.get_width() // 2 + pad, int(h * 0.12), W_ - em.get_width() - 2 * pad, int(h * 1.26))
+    pygame.draw.rect(S, (12, 10, 12), plate.inflate(6, 6), border_radius=3 * Q)
+    pygame.draw.rect(S, (52, 48, 48), plate, border_radius=3 * Q)
+    for y in range(plate.top + 3, plate.bottom - 2, 3 * Q):
+        pygame.draw.line(S, (60, 56, 54), (plate.left + 3, y), (plate.right - 4, y))
+    hz = pygame.Surface((plate.width - 6, max(4, Q * 3)))
+    hz.fill((214, 176, 36))
+    for x in range(-12, hz.get_width() + 12, 6 * Q):
+        pygame.draw.polygon(hz, (24, 22, 20), [(x, hz.get_height()), (x + 3 * Q, 0), (x + 6 * Q, 0), (x + 3 * Q, hz.get_height())])
+    S.blit(hz, (plate.left + 3, plate.top + 3))
+    S.blit(hz, (plate.left + 3, plate.bottom - 3 - hz.get_height()))
+    pygame.draw.rect(S, (156, 112, 48), plate, 2, border_radius=3 * Q)
+    for x in (plate.left + 6 * Q, plate.right - 6 * Q):
+        for y in (plate.top + 9 * Q, plate.bottom - 9 * Q):
+            pygame.draw.circle(S, (170, 150, 120), (x, y), max(2, Q + 1))
+    tx, ty = (W_ - w) // 2, plate.centery - h // 2
+    sh = f.render(txt, True, (14, 10, 8))
+    for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 3), (3, 3)):
+        S.blit(sh, (tx + dx, ty + dy))
+    S.blit(metal, (tx, ty))
+    S.blit(em, (0, (H_ - em.get_height()) // 2))
+    S.blit(pygame.transform.flip(em, True, False), (W_ - em.get_width(), (H_ - em.get_height()) // 2))
+    return S
 
 def main():
     try:
