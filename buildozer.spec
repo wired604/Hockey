@@ -9,8 +9,8 @@
 # Python 3.10 dans l'APK, avec la version de python-for-android et le NDK de la meme epoque.
 
 [app]
-title = Lancer Frappe
-package.name = lancerfrappe
+title = Lancer Frappe Sous-Monde
+package.name = lancerfrappesm
 package.domain = ca.psdigital
 source.dir = .
 source.include_exts = py

@@ -1,4 +1,11 @@
-# Lancer Frappé
+# Lancer Frappé : Sous-Monde
+
+Branche `sous-monde` : le jeu transposé dans l'univers de Sous-Monde. Pas de glace : une arène en plaques d'acier rouillées au fond de la ruche, on y joue en rollers ou en hover-blades. Les 8 équipes sont les maisons mères (Orvane, Velque, Esmère, Karrak, Teknar, Cendrin, Vigiles de la Citadelle, Ratfolk), et les joueurs portent des armes de corps à corps : coups, sang, hors de combat (20 s au banc, puis un remplaçant revient). Le vestiaire permet d'équiper chaque joueur d'une arme de sa maison. L'APK s'installe à côté de la version glace.
+
+Coup d'arme : V / I (clavier), Y (manette), FRAPPE (tactile classique), toucher un adversaire (tactile simplifié). Changer de joueur passe sur LB / RB / gâchette gauche.
+
+---
+
 
 Hockey 16-bit à la NHL 94. Caméra en perspective (style « mode 7 » de la Super Nintendo). Par défaut, vue télé de côté à la FIFA : les filets à gauche et à droite, la caméra glisse avec le jeu. Python + pygame, un seul fichier, tout généré par code (sprites, patinoire, sons, musique).
 
