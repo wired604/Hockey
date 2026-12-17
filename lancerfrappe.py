@@ -3855,7 +3855,10 @@ def draw_emblem(n=64):
         pygame.draw.line(S, (150, 100, 56), a, b, 4)
         pygame.draw.line(S, (110, 70, 40), (a[0] + sg * 2, a[1] + 1), (a[0] + sg * 6, a[1] + 15), 2)   # ruban
         pygame.draw.line(S, DARK, b, (b[0] + sg * 10, 52), 6)
-        pygame.draw.line(S, (40, 40, 46), b, (b[0] + sg * 10, 52), 4)
+        pygame.draw.line(S, (240, 240, 244), b, (b[0] + sg * 10, 52), 4)      # palette : tape blanc
+        for t in (0.25, 0.55, 0.85):                                             # tours de tape
+            x_ = b[0] + sg * 10 * t
+            pygame.draw.line(S, (186, 186, 196), (x_, 50 + t * 2 - 1), (x_ + sg, 52 + t * 2 - 1), 1)
     # crâne
     pygame.draw.ellipse(S, DARK, (17, 12, 30, 30))
     pygame.draw.ellipse(S, BONE, (18, 13, 28, 28))
